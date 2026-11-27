@@ -1,0 +1,108 @@
+import contextlib
+import io
+import tempfile
+import unittest
+from datetime import datetime, time
+from pathlib import Path
+from unittest.mock import patch
+
+from winterbeelden.app import main, parse_args
+from winterbeelden.models import DownloadedMedia, Webcam
+
+
+class AppTests(unittest.TestCase):
+    def test_parse_args_supports_config_time_and_output_options(self) -> None:
+        args = parse_args(["--config", "cameras.json", "--time", "09:05", "--output-dir", "out"])
+
+        self.assertEqual(args.config, Path("cameras.json"))
+        self.assertEqual(args.time, time(9, 5))
+        self.assertEqual(args.output_dir, Path("out"))
+
+    def test_main_reports_configuration_errors(self) -> None:
+        stderr = io.StringIO()
+        with (
+            patch("winterbeelden.app.load_webcams", side_effect=ValueError("invalid config")),
+            contextlib.redirect_stderr(stderr),
+        ):
+            result = main(["--config", "missing.json"])
+
+        self.assertEqual(result, 1)
+        self.assertIn("Error: invalid config", stderr.getvalue())
+
+    def test_main_renders_successful_cameras_in_config_order(self) -> None:
+        webcams = [Webcam("First", "first"), Webcam("Skipped", "skipped"), Webcam("Last", "last")]
+        fixed_now = datetime(2026, 11, 27, 11, 12, 13)
+        rendered_names: list[str] = []
+        combined_clips: list[Path] = []
+
+        def fake_download(webcam, _anchor, image_path, _ffprobe):
+            self.assertEqual(_anchor, fixed_now.replace(hour=10, minute=0, second=0, microsecond=0))
+            self.assertEqual(_ffprobe, "ffprobe")
+            if webcam.name == "Skipped":
+                return None, "not available"
+            return DownloadedMedia(image_path, "jpg", 1920, 1080, 1, 0.0), ""
+
+        def fake_render(image, _clip_path, _ffmpeg):
+            self.assertEqual(
+                _clip_path.name,
+                image.path.name.replace("source", "clip").replace(".jpg", ".mp4"),
+            )
+            self.assertEqual(_ffmpeg, "ffmpeg")
+            rendered_names.append(image.path.name)
+            return 10
+
+        def fake_combine(clips, _list_path, output_path, _ffmpeg):
+            self.assertEqual(_list_path.name, "clips.txt")
+            self.assertEqual(_ffmpeg, "ffmpeg")
+            combined_clips.extend(clips)
+            output_path.write_bytes(b"video")
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_dir = Path(temporary_directory) / "videos"
+            with (
+                patch("winterbeelden.app.load_webcams", return_value=webcams),
+                patch("winterbeelden.app.require_media_tools", return_value=("ffmpeg", "ffprobe")),
+                patch("winterbeelden.app.datetime") as datetime_mock,
+                patch("winterbeelden.app.download_first_available", side_effect=fake_download),
+                patch("winterbeelden.app.render_clip", side_effect=fake_render),
+                patch("winterbeelden.app.combine_clips", side_effect=fake_combine),
+            ):
+                datetime_mock.now.return_value = fixed_now
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    result = main(["--output-dir", str(output_dir)])
+
+            output_path = output_dir / "winterbeelden_2026-11-27.mp4"
+            self.assertEqual(result, 0)
+            self.assertEqual(output_path.read_bytes(), b"video")
+            self.assertEqual(rendered_names, ["source-000.jpg", "source-002.jpg"])
+            self.assertEqual([path.name for path in combined_clips], ["clip-000.mp4", "clip-002.mp4"])
+            self.assertIn("Created", stdout.getvalue())
+            self.assertIn("2/3 webcams", stdout.getvalue())
+            self.assertNotIn("0.0s", stdout.getvalue())
+
+    def test_main_does_not_create_video_when_no_camera_succeeds(self) -> None:
+        webcam = Webcam("Unavailable", "https://example.test/{minute}")
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            output_dir = Path(temporary_directory) / "videos"
+            stderr = io.StringIO()
+            with (
+                patch("winterbeelden.app.load_webcams", return_value=[webcam]),
+                patch("winterbeelden.app.require_media_tools", return_value=("ffmpeg", "ffprobe")),
+                patch("winterbeelden.app.download_first_available", return_value=(None, "offline")),
+                patch("winterbeelden.app.datetime") as datetime_mock,
+                patch("winterbeelden.app.combine_clips") as combine_mock,
+                contextlib.redirect_stderr(stderr),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                datetime_mock.now.return_value = datetime(2026, 11, 27, 11, 12)
+                result = main(["--output-dir", str(output_dir)])
+
+            self.assertEqual(result, 1)
+            self.assertIn("no usable webcam media", stderr.getvalue())
+            combine_mock.assert_not_called()
+            self.assertEqual(list(output_dir.glob("winterbeelden_*.mp4")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
