@@ -46,11 +46,22 @@ type, and a URL or URL template:
 
 ```json
 {
+  "areas": [
+    {
+      "id": "val-thorens",
+      "name": "Val Thorens",
+      "logo": "assets/logos/val-thorens.png",
+      "latitude": 45.285748,
+      "longitude": 6.585093
+    }
+  ],
   "webcams": [
     {
       "name": "Bergfex example",
       "type": "jpg",
       "search_minutes": 60,
+      "area": "val-thorens",
+      "altitude_m": 2400,
       "url_template": "https://example.test/{year}/{month}/{day}/{hour}{minute}.jpg"
     },
     {
@@ -61,6 +72,40 @@ type, and a URL or URL template:
   ]
 }
 ```
+
+Cameras without an `area` are rendered as plain video. An `areas` list is
+optional; skip it if you do not want logos or a forecast.
+
+### Logos (top right)
+
+Give an area a `logo` path (relative to the JSON file, or absolute) and set
+the camera's `area` to that area's `id`. The image is scaled to fit a 220×110
+box, keeping its aspect ratio, and placed in the **top-right** corner with a
+32-pixel margin.
+
+PNG files with a transparent background work well. If the path is missing, the
+area id is unknown, or the file is not found, that camera is rendered without
+a logo (a warning is printed).
+
+### Weather forecast (bottom right)
+
+A forecast card is drawn in the **bottom-right** corner when a camera has both
+an `area` and an integer `altitude_m`. The card shows:
+
+- the area `name`
+- the camera altitude (`2400 m`)
+- a three-day outlook: Dutch weekday (`ma`–`zo`), a weather icon, and min/max
+  temperature in °C
+
+Coordinates come from the area (`latitude`, `longitude`). Altitude is sent as
+elevation so the forecast matches the camera height, not sea level. Data is
+fetched from [Open-Meteo](https://open-meteo.com/) (one request per unique
+location and elevation per run). Identical cameras reuse that result.
+
+If the forecast cannot be fetched, the card still shows the area name and
+altitude. Labels need DejaVu Sans or Liberation Sans on the system; without
+those fonts, names and temperatures are skipped and only icons are drawn when
+available.
 
 ### JPG snapshots
 
@@ -104,6 +149,8 @@ matching provider referrer automatically.
 - Segments are encoded with H.264 at a high quality setting and combined
   without adding transitions. Total runtime depends on which sources succeed;
   unavailable sources are skipped with a `SKIP` message.
+- When configured, the area logo is composited in the top-right corner and the
+  weather card in the bottom-right corner of each clip.
 - The program checks that downloads are readable but does not judge visual
   quality. Choose camera sources manually and use the highest-resolution URL
   pattern available.
