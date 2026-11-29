@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 from datetime import datetime, time
 from pathlib import Path
 from string import Formatter
@@ -9,7 +10,7 @@ from typing import TypeGuard
 from urllib.parse import urlsplit
 
 from winterbeelden.constants import MINUTE_ATTEMPTS
-from winterbeelden.models import MediaType, Webcam
+from winterbeelden.models import Area, MediaType, Webcam
 
 URL_FIELDS = {"year", "month", "day", "hour", "minute"}
 MEDIA_TYPES = {"jpg", "mp4"}
@@ -60,7 +61,77 @@ def format_url_template(template: str, moment: datetime) -> str:
     return template.format_map(values)
 
 
-def load_webcams(config_path: Path) -> list[Webcam]:
+def _required_text(entry: dict[str, object], key: str, label: str) -> str:
+    value = entry.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} needs a non-empty {key}")
+    return value.strip()
+
+
+def _required_coordinate(entry: dict[str, object], key: str, label: str) -> float:
+    value = entry.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} {key} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{label} {key} must be a finite number")
+    return number
+
+
+def _optional_altitude(entry: dict[str, object], index: int) -> int | None:
+    if "altitude_m" not in entry or entry["altitude_m"] is None:
+        return None
+    value = entry["altitude_m"]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"webcams entry {index} altitude_m must be an integer")
+    return value
+
+
+def _logo_path(entry: dict[str, object], label: str, config_path: Path) -> Path | None:
+    if "logo" not in entry:
+        return None
+    logo = entry["logo"]
+    if not isinstance(logo, str) or not logo.strip():
+        raise ValueError(f"{label} logo must be a non-empty string")
+    path = Path(logo.strip())
+    if not path.is_absolute():
+        path = config_path.parent / path
+    return path
+
+
+def load_areas(config: dict[str, object], config_path: Path) -> dict[str, Area]:
+    raw_areas = config.get("areas", [])
+    if not isinstance(raw_areas, list):
+        raise ValueError("configuration 'areas' must be a list")
+
+    areas: dict[str, Area] = {}
+    for index, entry in enumerate(raw_areas, start=1):
+        label = f"areas entry {index}"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{label} must be an object")
+        area_id = _required_text(entry, "id", label)
+        if area_id in areas:
+            raise ValueError(f"duplicate area id: {area_id}")
+        areas[area_id] = Area(
+            id=area_id,
+            name=_required_text(entry, "name", label),
+            latitude=_required_coordinate(entry, "latitude", label),
+            longitude=_required_coordinate(entry, "longitude", label),
+            logo=_logo_path(entry, label, config_path),
+        )
+    return areas
+
+
+def _camera_area(entry: dict[str, object], index: int) -> str | None:
+    if "area" not in entry or entry["area"] is None:
+        return None
+    area = entry["area"]
+    if not isinstance(area, str) or not area.strip():
+        raise ValueError(f"webcams entry {index} area must be a non-empty string")
+    return area.strip()
+
+
+def load_config(config_path: Path) -> tuple[list[Webcam], dict[str, Area]]:
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -71,6 +142,7 @@ def load_webcams(config_path: Path) -> list[Webcam]:
     if not config["webcams"]:
         raise ValueError("configuration contains no webcams")
 
+    areas = load_areas(config, config_path)
     webcams: list[Webcam] = []
     for index, entry in enumerate(config["webcams"], start=1):
         if not isinstance(entry, dict):
@@ -103,6 +175,13 @@ def load_webcams(config_path: Path) -> list[Webcam]:
                 url_template=template,
                 media_type=media_type,
                 search_minutes=search_minutes,
+                area=_camera_area(entry, index),
+                altitude_m=_optional_altitude(entry, index),
             )
         )
+    return webcams, areas
+
+
+def load_webcams(config_path: Path) -> list[Webcam]:
+    webcams, _areas = load_config(config_path)
     return webcams

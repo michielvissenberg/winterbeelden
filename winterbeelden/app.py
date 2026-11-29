@@ -8,11 +8,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, time
 from pathlib import Path
 
-from winterbeelden.config import load_webcams, parse_capture_time
+from winterbeelden.config import load_config, parse_capture_time
 from winterbeelden.constants import DOWNLOAD_WORKERS
 from winterbeelden.downloader import download_first_available
-from winterbeelden.models import DownloadedMedia, Webcam
+from winterbeelden.models import Area, DownloadedMedia, ForecastBar, Overlay, Webcam
 from winterbeelden.video import combine_clips, render_clip
+from winterbeelden.weather import ForecastCache
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -94,8 +95,55 @@ def _download_webcams(
     return results
 
 
+def forecast_bar_for(
+    webcam: Webcam,
+    areas: dict[str, Area],
+    forecasts: ForecastCache,
+) -> ForecastBar | None:
+    if webcam.altitude_m is None or webcam.area is None:
+        return None
+    area = areas.get(webcam.area)
+    if area is None:
+        return None
+    days = forecasts.lookup(area.latitude, area.longitude, webcam.altitude_m)
+    if days is None:
+        print(
+            f"Warning: {webcam.name} weather forecast unavailable; "
+            "rendering the area name only"
+        )
+    return ForecastBar(name=area.name, altitude_m=webcam.altitude_m, days=days)
+
+
+def build_overlay(
+    webcam: Webcam,
+    areas: dict[str, Area],
+    forecasts: ForecastCache,
+) -> Overlay | None:
+    logo = logo_for(webcam, areas)
+    forecast = forecast_bar_for(webcam, areas, forecasts)
+    if logo is None and forecast is None:
+        return None
+    return Overlay(logo=logo, forecast=forecast)
+
+
+def logo_for(webcam: Webcam, areas: dict[str, Area]) -> Path | None:
+    if webcam.area is None:
+        return None
+    area = areas.get(webcam.area)
+    if area is None:
+        print(f"Warning: {webcam.name} has unknown area {webcam.area!r}; rendering without a logo")
+        return None
+    if area.logo is None:
+        return None
+    if not area.logo.is_file():
+        print(f"Warning: {webcam.name} logo not found at {area.logo}; rendering without a logo")
+        return None
+    return area.logo
+
+
 def _render_webcams(
     webcams: list[Webcam],
+    areas: dict[str, Area],
     results: dict[int, tuple[Webcam, DownloadedMedia | None, str]],
     work_dir: Path,
     ffmpeg: str,
@@ -103,19 +151,21 @@ def _render_webcams(
     clips: list[Path] = []
     total_seconds = 0.0
     succeeded = 0
+    forecasts = ForecastCache()
     for index in range(len(webcams)):
-        _, media, _ = results[index]
+        webcam, media, _ = results[index]
         if media is None:
             continue
         clip_path = work_dir / f"clip-{index:03d}.mp4"
-        total_seconds += render_clip(media, clip_path, ffmpeg)
+        overlay = build_overlay(webcam, areas, forecasts)
+        total_seconds += render_clip(media, clip_path, ffmpeg, overlay)
         clips.append(clip_path)
         succeeded += 1
     return clips, total_seconds, succeeded
 
 
 def run(args: argparse.Namespace) -> int:
-    webcams = load_webcams(args.config)
+    webcams, areas = load_config(args.config)
     ffmpeg, ffprobe = require_media_tools()
     now = datetime.now()
     anchor = now.replace(
@@ -140,6 +190,7 @@ def run(args: argparse.Namespace) -> int:
         results = _download_webcams(webcams, anchor, work_dir, ffprobe)
         clips, total_seconds, succeeded = _render_webcams(
             webcams,
+            areas,
             results,
             work_dir,
             ffmpeg,

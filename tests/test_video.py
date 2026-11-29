@@ -4,9 +4,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from winterbeelden.models import DownloadedMedia
+from winterbeelden.models import DownloadedMedia, ForecastBar, ForecastDay, Overlay
 from winterbeelden.video import (
     combine_clips,
+    forecast_layout,
+    logo_overlay_graph,
     make_filter,
     make_video_filter,
     render_clip,
@@ -43,9 +45,12 @@ class VideoTests(unittest.TestCase):
         command = run_mock.call_args.args[0]
         self.assertEqual(duration, 30)
         self.assertEqual(command[command.index("-frames:v") + 1], "900")
-        self.assertIn("libx264", command)
-        self.assertEqual(command[command.index("-crf") + 1], "18")
-        self.assertEqual(command[command.index("-preset") + 1], "medium")
+        self.assertIn("h264_nvenc", command)
+        self.assertEqual(command[command.index("-preset") + 1], "p5")
+        self.assertEqual(command[command.index("-cq") + 1], "19")
+        self.assertEqual(command[command.index("-rc") + 1], "vbr")
+        self.assertEqual(command[command.index("-vf") + 1], make_filter(2560, 1080, 900))
+        self.assertNotIn("-filter_complex", command)
 
     def test_render_video_uses_first_30_seconds_without_audio(self) -> None:
         video = DownloadedMedia(Path("source.mp4"), "mp4", 2560, 1440, 1, 45.0)
@@ -56,7 +61,35 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(duration, 30)
         self.assertEqual(command[command.index("-frames:v") + 1], "900")
         self.assertEqual(command[command.index("-vf") + 1], make_video_filter())
+        self.assertNotIn("-filter_complex", command)
         self.assertIn("-an", command)
+
+    def test_render_clip_fits_logo_in_the_top_right(self) -> None:
+        logo = Path("assets/logos/val-thorens.png")
+        cases = (
+            DownloadedMedia(Path("source.jpg"), "jpg", 2560, 1080, 1),
+            DownloadedMedia(Path("source.mp4"), "mp4", 2560, 1440, 1, 45.0),
+        )
+        for media in cases:
+            with self.subTest(media_type=media.media_type):
+                with patch("winterbeelden.video.run_ffmpeg") as run_mock:
+                    render_clip(media, Path("clip.mp4"), "ffmpeg", Overlay(logo=logo))
+
+                command = run_mock.call_args.args[0]
+                logo_index = command.index(str(logo))
+                if media.media_type == "jpg":
+                    frame_count = segment_seconds(media.width, media.height) * 30
+                    video_filter = make_filter(media.width, media.height, frame_count)
+                else:
+                    video_filter = make_video_filter()
+                self.assertEqual(command[logo_index - 1], "-i")
+                self.assertEqual(command[logo_index - 2], "1")
+                self.assertEqual(command[logo_index - 3], "-loop")
+                self.assertNotIn("-vf", command)
+                graph = command[command.index("-filter_complex") + 1]
+                self.assertEqual(graph, logo_overlay_graph(video_filter))
+                self.assertIn("scale=220:110:force_original_aspect_ratio=decrease", graph)
+                self.assertIn("overlay=x=main_w-overlay_w-32:y=32", graph)
 
     def test_render_video_uses_entire_short_clip(self) -> None:
         video = DownloadedMedia(Path("source.mp4"), "mp4", 1280, 720, 1, 8.5)
@@ -80,6 +113,68 @@ class VideoTests(unittest.TestCase):
         with patch("winterbeelden.video.subprocess.run", return_value=result):
             with self.assertRaisesRegex(RuntimeError, "render failed"):
                 run_ffmpeg(["ffmpeg"], "rendering a clip")
+
+    def test_forecast_bar_hugs_the_bottom_right(self) -> None:
+        days = (
+            ForecastDay("za", "snow", -8, -2),
+            ForecastDay("zo", "overcast", -6, 1),
+            ForecastDay("ma", "clear", -4, 3),
+        )
+        full = forecast_layout(ForecastBar("Val Thorens", 3200, days))
+        without_rows = forecast_layout(ForecastBar("Val Thorens", 3200, None))
+        without_altitude = forecast_layout(ForecastBar("Saint-Sorlin-d'Arves", None, days))
+
+        self.assertEqual(full.box_x, 1920 - full.box_w - 32)
+        self.assertEqual(full.box_y, 1080 - full.box_h - 32)
+        self.assertLess(without_rows.box_h, full.box_h)
+        self.assertLess(without_altitude.box_h, full.box_h)
+        self.assertFalse(any(line.text.endswith(" m") for line in without_altitude.lines))
+        self.assertIn("3200 m", [line.text for line in full.lines])
+
+        image = DownloadedMedia(Path("source.jpg"), "jpg", 1920, 1080, 1)
+        font = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+        with patch("winterbeelden.video.find_font", return_value=font):
+            with patch("winterbeelden.video.run_ffmpeg") as run_mock:
+                render_clip(image, Path("clip.mp4"), "ffmpeg", Overlay(forecast=ForecastBar("Val Thorens", 3200, days)))
+
+        command = run_mock.call_args.args[0]
+        graph = command[command.index("-filter_complex") + 1]
+        self.assertNotIn("-vf", command)
+        self.assertIn(f"drawbox=x={full.box_x}:y={full.box_y}:w={full.box_w}:h={full.box_h}", graph)
+        self.assertIn("text=Val Thorens:", graph)
+        self.assertIn("text=3200 m:", graph)
+        self.assertIn("text=za:", graph)
+        self.assertIn("text=-8°:", graph)
+        self.assertIn("text=-2°:", graph)
+        self.assertIn("scale=36:36", graph)
+        self.assertTrue(any(str(part).endswith("icons/snow.png") for part in command))
+        self.assertIn(
+            "text=Saint-Sorlin-d\\\\\\'Arves",
+            self._graph(ForecastBar("Saint-Sorlin-d'Arves", 2300, days), font),
+        )
+
+    def test_missing_font_skips_forecast_text(self) -> None:
+        days = (ForecastDay("za", "snow", -8, -2),)
+        image = DownloadedMedia(Path("source.jpg"), "jpg", 1920, 1080, 1)
+        with (
+            patch("winterbeelden.video.find_font", return_value=None),
+            patch("winterbeelden.video.run_ffmpeg") as run_mock,
+            patch("winterbeelden.video._font_warning_printed", False),
+        ):
+            render_clip(image, Path("clip.mp4"), "ffmpeg", Overlay(forecast=ForecastBar("Val Thorens", 3200, days)))
+
+        graph = run_mock.call_args.args[0][run_mock.call_args.args[0].index("-filter_complex") + 1]
+        self.assertNotIn("drawtext", graph)
+        self.assertIn("drawbox=", graph)
+        self.assertIn("scale=36:36", graph)
+
+    def _graph(self, bar: ForecastBar, font: Path) -> str:
+        image = DownloadedMedia(Path("source.jpg"), "jpg", 1920, 1080, 1)
+        with patch("winterbeelden.video.find_font", return_value=font):
+            with patch("winterbeelden.video.run_ffmpeg") as run_mock:
+                render_clip(image, Path("clip.mp4"), "ffmpeg", Overlay(forecast=bar))
+        command = run_mock.call_args.args[0]
+        return command[command.index("-filter_complex") + 1]
 
     def test_combine_clips_writes_ordered_relative_list_and_command(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

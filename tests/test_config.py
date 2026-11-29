@@ -7,11 +7,12 @@ from pathlib import Path
 
 from winterbeelden.config import (
     format_url_template,
+    load_config,
     load_webcams,
     parse_capture_time,
     validate_url_template,
 )
-from winterbeelden.models import Webcam
+from winterbeelden.models import Area, Webcam
 
 
 class ConfigTests(unittest.TestCase):
@@ -202,6 +203,214 @@ class ConfigTests(unittest.TestCase):
                     config_path.write_text(json.dumps(config), encoding="utf-8")
                     with self.assertRaises(ValueError):
                         load_webcams(config_path)
+
+    def test_area_with_logo_round_trips_through_the_loader(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            config_path = root / "webcams.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "areas": [
+                            {
+                                "id": "val-thorens",
+                                "name": "Val Thorens",
+                                "logo": "assets/logos/val-thorens.png",
+                                "latitude": 45.298,
+                                "longitude": 6.58,
+                            }
+                        ],
+                        "webcams": [
+                            {
+                                "name": "VT_Tyrolienne",
+                                "type": "jpg",
+                                "url_template": "https://example.test/{minute}.jpg",
+                                "area": "val-thorens",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            webcams, areas = load_config(config_path)
+
+        self.assertEqual(
+            areas["val-thorens"],
+            Area(
+                "val-thorens",
+                "Val Thorens",
+                45.298,
+                6.58,
+                root / "assets/logos/val-thorens.png",
+            ),
+        )
+        self.assertEqual(webcams[0].area, "val-thorens")
+
+    def test_unknown_area_id_does_not_raise(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "webcams.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "areas": [],
+                        "webcams": [
+                            {
+                                "name": "Orphan",
+                                "url_template": "https://example.test/{minute}.jpg",
+                                "area": "missing-resort",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            webcams, areas = load_config(config_path)
+
+        self.assertEqual(webcams[0].area, "missing-resort")
+        self.assertIsNone(areas.get(webcams[0].area))
+
+    def test_load_areas_rejects_duplicate_ids_and_bad_logos(self) -> None:
+        invalid_configs = (
+            {
+                "areas": [
+                    {"id": "same", "name": "One", "latitude": 1, "longitude": 2},
+                    {"id": "same", "name": "Two", "latitude": 1, "longitude": 2},
+                ],
+                "webcams": [
+                    {"name": "camera", "url_template": "https://example.test/{minute}.jpg"}
+                ],
+            },
+            {
+                "areas": [
+                    {
+                        "id": "resort",
+                        "name": "Resort",
+                        "logo": "",
+                        "latitude": 1,
+                        "longitude": 2,
+                    }
+                ],
+                "webcams": [
+                    {"name": "camera", "url_template": "https://example.test/{minute}.jpg"}
+                ],
+            },
+            {
+                "areas": [
+                    {"id": "resort", "name": "Resort", "logo": 3, "latitude": 1, "longitude": 2}
+                ],
+                "webcams": [
+                    {"name": "camera", "url_template": "https://example.test/{minute}.jpg"}
+                ],
+            },
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "webcams.json"
+            for config in invalid_configs:
+                with self.subTest(config=config):
+                    config_path.write_text(json.dumps(config), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        load_config(config_path)
+
+    def test_area_without_logo_key_is_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "webcams.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "areas": [
+                            {
+                                "id": "val-thorens",
+                                "name": "Val Thorens",
+                                "latitude": 45,
+                                "longitude": 6,
+                            }
+                        ],
+                        "webcams": [
+                            {
+                                "name": "camera",
+                                "url_template": "https://example.test/{minute}.jpg",
+                                "area": "val-thorens",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            _webcams, areas = load_config(config_path)
+
+        self.assertIsNone(areas["val-thorens"].logo)
+
+    def test_altitude_rejects_booleans_and_accepts_null(self) -> None:
+        valid_configs = (
+            ({}, None),
+            ({"altitude_m": None}, None),
+            ({"altitude_m": 3200}, 3200),
+            ({"altitude_m": 0}, 0),
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "webcams.json"
+            for extra, expected in valid_configs:
+                with self.subTest(extra=extra):
+                    camera = {
+                        "name": "camera",
+                        "url_template": "https://example.test/{minute}.jpg",
+                    }
+                    camera.update(extra)
+                    config_path.write_text(
+                        json.dumps({"webcams": [camera]}),
+                        encoding="utf-8",
+                    )
+                    webcams = load_webcams(config_path)
+                    self.assertEqual(webcams[0].altitude_m, expected)
+
+            for altitude in (True, False, 12.5, "3200"):
+                with self.subTest(altitude=altitude):
+                    config_path.write_text(
+                        json.dumps(
+                            {
+                                "webcams": [
+                                    {
+                                        "name": "camera",
+                                        "url_template": "https://example.test/{minute}.jpg",
+                                        "altitude_m": altitude,
+                                    }
+                                ]
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(ValueError, "altitude_m"):
+                        load_webcams(config_path)
+
+    def test_coordinates_must_be_finite(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "webcams.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "areas": [
+                            {
+                                "id": "resort",
+                                "name": "Resort",
+                                "latitude": 1e309,
+                                "longitude": 2,
+                            }
+                        ],
+                        "webcams": [
+                            {
+                                "name": "camera",
+                                "url_template": "https://example.test/{minute}.jpg",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "finite"):
+                load_config(config_path)
 
     def test_load_webcams_reports_missing_and_invalid_json_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

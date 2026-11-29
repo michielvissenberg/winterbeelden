@@ -6,8 +6,9 @@ from datetime import datetime, time
 from pathlib import Path
 from unittest.mock import patch
 
-from winterbeelden.app import main, parse_args
-from winterbeelden.models import DownloadedMedia, Webcam
+from winterbeelden.app import build_overlay, main, parse_args
+from winterbeelden.models import Area, DownloadedMedia, ForecastDay, Webcam
+from winterbeelden.weather import ForecastCache
 
 
 class AppTests(unittest.TestCase):
@@ -21,7 +22,7 @@ class AppTests(unittest.TestCase):
     def test_main_reports_configuration_errors(self) -> None:
         stderr = io.StringIO()
         with (
-            patch("winterbeelden.app.load_webcams", side_effect=ValueError("invalid config")),
+            patch("winterbeelden.app.load_config", side_effect=ValueError("invalid config")),
             contextlib.redirect_stderr(stderr),
         ):
             result = main(["--config", "missing.json"])
@@ -42,7 +43,7 @@ class AppTests(unittest.TestCase):
                 return None, "not available"
             return DownloadedMedia(image_path, "jpg", 1920, 1080, 1, 0.0), ""
 
-        def fake_render(image, _clip_path, _ffmpeg):
+        def fake_render(image, _clip_path, _ffmpeg, _overlay=None):
             self.assertEqual(
                 _clip_path.name,
                 image.path.name.replace("source", "clip").replace(".jpg", ".mp4"),
@@ -60,7 +61,7 @@ class AppTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             output_dir = Path(temporary_directory) / "videos"
             with (
-                patch("winterbeelden.app.load_webcams", return_value=webcams),
+                patch("winterbeelden.app.load_config", return_value=(webcams, {})),
                 patch("winterbeelden.app.require_media_tools", return_value=("ffmpeg", "ffprobe")),
                 patch("winterbeelden.app.datetime") as datetime_mock,
                 patch("winterbeelden.app.download_first_available", side_effect=fake_download),
@@ -87,7 +88,7 @@ class AppTests(unittest.TestCase):
             output_dir = Path(temporary_directory) / "videos"
             stderr = io.StringIO()
             with (
-                patch("winterbeelden.app.load_webcams", return_value=[webcam]),
+                patch("winterbeelden.app.load_config", return_value=([webcam], {})),
                 patch("winterbeelden.app.require_media_tools", return_value=("ffmpeg", "ffprobe")),
                 patch("winterbeelden.app.download_first_available", return_value=(None, "offline")),
                 patch("winterbeelden.app.datetime") as datetime_mock,
@@ -102,6 +103,44 @@ class AppTests(unittest.TestCase):
             self.assertIn("no usable webcam media", stderr.getvalue())
             combine_mock.assert_not_called()
             self.assertEqual(list(output_dir.glob("winterbeelden_*.mp4")), [])
+
+    def test_null_altitude_does_not_request_a_forecast(self) -> None:
+        webcam = Webcam(
+            "VT_Tyrolienne",
+            "https://example.test/{minute}.jpg",
+            area="val-thorens",
+            altitude_m=None,
+        )
+        area = Area("val-thorens", "Val Thorens", 45.298, 6.58)
+        with patch.object(ForecastCache, "lookup") as lookup:
+            overlay = build_overlay(webcam, {"val-thorens": area}, ForecastCache())
+
+        lookup.assert_not_called()
+        self.assertIsNone(overlay)
+
+    def test_set_altitude_fetches_one_forecast_for_that_elevation(self) -> None:
+        webcam = Webcam(
+            "VT_Tyrolienne",
+            "https://example.test/{minute}.jpg",
+            area="val-thorens",
+            altitude_m=3200,
+        )
+        area = Area("val-thorens", "Val Thorens", 45.298, 6.58)
+        days = (
+            ForecastDay("za", "snow", -8, -2),
+            ForecastDay("zo", "overcast", -6, 1),
+            ForecastDay("ma", "clear", -4, 3),
+        )
+        with patch.object(ForecastCache, "lookup", return_value=days) as lookup:
+            overlay = build_overlay(webcam, {"val-thorens": area}, ForecastCache())
+
+        lookup.assert_called_once_with(45.298, 6.58, 3200)
+        self.assertIsNotNone(overlay)
+        assert overlay is not None
+        self.assertIsNone(overlay.logo)
+        self.assertEqual(overlay.forecast.name, "Val Thorens")
+        self.assertEqual(overlay.forecast.altitude_m, 3200)
+        self.assertEqual(overlay.forecast.days, days)
 
 
 if __name__ == "__main__":
