@@ -39,6 +39,21 @@ Run `python3 webcam.py --help` to see all options. Each run writes
 The output is 1080p and silent. Running it again for the same date replaces
 that day's output.
 
+## Live radio in VLC
+
+Loop the newest dated film and mix a live VRT station under it:
+
+```bash
+python3 live_radio.py
+python3 live_radio.py --station klara
+python3 live_radio.py --station radio1 --video videos/winterbeelden_2026-11-28.mp4
+```
+
+The default station is Radio 1. The command serves HLS on `127.0.0.1:8080`
+(change the port with `--port`) and prints the path of a small `.m3u` playlist.
+Open that file in VLC. Leave the process running while you watch; Ctrl+C stops
+the stream and deletes the temporary HLS files.
+
 ## Choose cameras
 
 Edit the `webcams` array in `webcams.json`. Each entry has a name, a media
