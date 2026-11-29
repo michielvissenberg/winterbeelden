@@ -1,11 +1,18 @@
 import io
+import json
 import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from winterbeelden.downloader import download_first_available, probe_media
+from winterbeelden.constants import MINUTE_ATTEMPTS
+from winterbeelden.downloader import (
+    bergfex_camera_id,
+    bergfex_image_size,
+    download_first_available,
+    probe_media,
+)
 from winterbeelden.models import DownloadedMedia, Webcam
 
 
@@ -142,7 +149,7 @@ class DownloaderTests(unittest.TestCase):
         self.assertIsNone(media)
         self.assertEqual(error, "response was not a readable jpg")
         self.assertFalse(image_path.exists())
-        self.assertEqual(mocked_urlopen.call_count, 10)
+        self.assertEqual(mocked_urlopen.call_count, MINUTE_ATTEMPTS)
 
     def test_downloads_fixed_mp4_once_and_records_duration(self) -> None:
         webcam = Webcam(
@@ -178,6 +185,104 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(mocked_urlopen.call_count, 1)
         request = mocked_urlopen.call_args.args[0]
         self.assertEqual(request.get_header("Referer"), "https://www.feratel.com/")
+
+    def test_bergfex_sample_url_keeps_camera_id_and_size_hash(self) -> None:
+        template = (
+            "https://vcdn.bergfex.at/webcams/archive.new/downsized/7/25597/"
+            "{year}/{month}/{day}/25597_{year}-{month}-{day}_{hour}{minute}"
+            "_801ea6616676539b.jpg"
+        )
+        self.assertEqual(bergfex_camera_id(template), "25597")
+        self.assertEqual(bergfex_image_size(template), 3)
+
+    def test_bergfex_download_uses_archive_listing_instead_of_guessing_minutes(
+        self,
+    ) -> None:
+        webcam = Webcam(
+            "Les_karellis_vinouve",
+            (
+                "https://vcdn.bergfex.at/webcams/archive.new/downsized/7/25597/"
+                "{year}/{month}/{day}/25597_{year}-{month}-{day}_{hour}{minute}"
+                "_801ea6616676539b.jpg"
+            ),
+            "jpg",
+            60,
+        )
+        listing = [
+            {
+                "hour": 9,
+                "min": 45,
+                "src": "https://vcdn.bergfex.at/too-early.jpg",
+            },
+            {
+                "hour": 10,
+                "min": 15,
+                "src": "https://vcdn.bergfex.at/vinouve.jpg",
+            },
+        ]
+
+        def fake_urlopen(request, timeout):
+            self.assertEqual(timeout, 10)
+            url = request.full_url
+            if "webcamsarchive" in url:
+                self.assertIn("id=25597", url)
+                self.assertIn("date=2026-11-27", url)
+                self.assertIn("size=3", url)
+                return io.BytesIO(json.dumps(listing).encode())
+            self.assertEqual(url, "https://vcdn.bergfex.at/vinouve.jpg")
+            return io.BytesIO(b"image")
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "image.jpg"
+            with (
+                patch(
+                    "winterbeelden.downloader.urlopen",
+                    side_effect=fake_urlopen,
+                ) as mocked_urlopen,
+                patch(
+                    "winterbeelden.downloader.probe_media",
+                    return_value=(3293, 720, None),
+                ),
+            ):
+                media, error = download_first_available(
+                    webcam,
+                    self.anchor,
+                    image_path,
+                    "ffprobe",
+                )
+
+        self.assertEqual(error, "")
+        self.assertEqual(media, DownloadedMedia(image_path, "jpg", 3293, 720, 16))
+        self.assertEqual(mocked_urlopen.call_count, 2)
+
+    def test_bergfex_skips_when_archive_has_no_image_in_the_window(self) -> None:
+        webcam = Webcam(
+            "Les_karellis_vinouve",
+            (
+                "https://vcdn.bergfex.at/webcams/archive.new/downsized/7/25597/"
+                "{year}/{month}/{day}/25597_{year}-{month}-{day}_{hour}{minute}"
+                "_801ea6616676539b.jpg"
+            ),
+            "jpg",
+            60,
+        )
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "image.jpg"
+            with patch(
+                "winterbeelden.downloader.urlopen",
+                return_value=io.BytesIO(b"[]"),
+            ) as mocked_urlopen:
+                media, error = download_first_available(
+                    webcam,
+                    self.anchor,
+                    image_path,
+                    "ffprobe",
+                )
+
+        self.assertIsNone(media)
+        self.assertEqual(error, "no Bergfex archive image in the search window")
+        self.assertEqual(mocked_urlopen.call_count, 1)
 
     def test_download_uses_bergfex_referrer_when_requested(self) -> None:
         webcam = Webcam(

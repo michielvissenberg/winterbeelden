@@ -142,6 +142,12 @@ search window, that camera is skipped. A 404 usually means that no image is
 available at that generated timestamp; try a different `--time` or a wider
 `search_minutes` window.
 
+Bergfex archive JPGs can keep a sample URL from any day. The hex suffix
+(`801ea6616676539b` for the wide panorama) is a size token, not a date. These
+cameras often skip minutes, so the program asks Bergfex which images exist
+that day and downloads the first one in the search window, instead of guessing
+every minute and collecting 404s.
+
 ### MP4 clips
 
 Use `"type": "mp4"`. A fixed, directly downloadable MP4 URL does not need
