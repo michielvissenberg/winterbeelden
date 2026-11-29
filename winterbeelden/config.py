@@ -151,6 +151,7 @@ def load_config(config_path: Path) -> tuple[list[Webcam], dict[str, Area]]:
         template = entry.get("url_template")
         media_type = entry.get("type", "jpg")
         search_minutes = entry.get("search_minutes", MINUTE_ATTEMPTS)
+        search_step = entry.get("search_step", 1)
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"webcams entry {index} needs a non-empty name")
         if not isinstance(template, str) or not template.strip():
@@ -168,6 +169,14 @@ def load_config(config_path: Path) -> tuple[list[Webcam], dict[str, Area]]:
             raise ValueError(
                 f"webcams entry {index} search_minutes must be a positive integer"
             )
+        if (
+            isinstance(search_step, bool)
+            or not isinstance(search_step, int)
+            or search_step < 1
+        ):
+            raise ValueError(
+                f"webcams entry {index} search_step must be a positive integer"
+            )
         validate_url_template(template, require_minute=media_type == "jpg")
         webcams.append(
             Webcam(
@@ -175,6 +184,7 @@ def load_config(config_path: Path) -> tuple[list[Webcam], dict[str, Area]]:
                 url_template=template,
                 media_type=media_type,
                 search_minutes=search_minutes,
+                search_step=search_step,
                 area=_camera_area(entry, index),
                 altitude_m=_optional_altitude(entry, index),
             )

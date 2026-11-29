@@ -72,9 +72,10 @@ type, and a URL or URL template:
   ],
   "webcams": [
     {
-      "name": "Bergfex example",
+      "name": "JPG example",
       "type": "jpg",
       "search_minutes": 60,
+      "search_step": 15,
       "area": "val-thorens",
       "altitude_m": 2400,
       "url_template": "https://example.test/{year}/{month}/{day}/{hour}{minute}.jpg"
@@ -130,23 +131,21 @@ zero-padded, so a template such as
 `.../{year}/{month}/{day}/{hour}-{minute}.jpg` becomes
 `.../2026/11/27/10-00.jpg`.
 
-The program starts at the selected capture time and checks consecutive
-minutes, using the first readable image it finds. `search_minutes` controls
-how many minutes to check, including the starting minute:
+The program starts at the selected capture time and checks minutes inside a
+window, using the first readable image it finds. `search_minutes` is the
+window length, including the starting minute:
 
-- If omitted, it defaults to 10 (for example, `10:00` through `10:09`).
-- Set it to `60` to check the selected minute and the following 59 minutes.
+- If omitted, it defaults to 15 (for example, `10:00` through `10:14`).
+- Set it to `60` to search from the selected minute through the next 59.
+
+`search_step` (default `1`) is how many minutes to skip between tries. Use
+`15` when a source only publishes on the quarter hour, so `10:00`, `10:15`,
+`10:30`, and `10:45` are checked instead of every missing minute.
 
 The date comes from the computer's local date. If no image exists within the
 search window, that camera is skipped. A 404 usually means that no image is
-available at that generated timestamp; try a different `--time` or a wider
-`search_minutes` window.
-
-Bergfex archive JPGs can keep a sample URL from any day. The hex suffix
-(`801ea6616676539b` for the wide panorama) is a size token, not a date. These
-cameras often skip minutes, so the program asks Bergfex which images exist
-that day and downloads the first one in the search window, instead of guessing
-every minute and collecting 404s.
+available at that generated timestamp; try a different `--time`, a wider
+`search_minutes` window, or a matching `search_step`.
 
 ### MP4 clips
 
@@ -155,9 +154,9 @@ date/time placeholders. The program downloads the file and uses its first 30
 seconds, or the whole clip if it is shorter. If an MP4 URL template includes
 `{minute}`, it is checked using the same `search_minutes` rule as a JPG source.
 
-Use direct media URLs, not pages containing an embedded player. Feratel and
-Bergfex links with a `dcsdesign` query parameter are requested with the
-matching provider referrer automatically.
+Use direct media URLs, not pages containing an embedded player. If a URL has
+a `dcsdesign=WTP_` query parameter, the request sends `Referer` for the host
+named after `WTP_`.
 
 ## How the video is assembled
 

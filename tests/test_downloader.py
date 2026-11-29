@@ -1,5 +1,4 @@
 import io
-import json
 import tempfile
 import unittest
 from datetime import datetime
@@ -7,12 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from winterbeelden.constants import MINUTE_ATTEMPTS
-from winterbeelden.downloader import (
-    bergfex_camera_id,
-    bergfex_image_size,
-    download_first_available,
-    probe_media,
-)
+from winterbeelden.downloader import download_first_available, probe_media
 from winterbeelden.models import DownloadedMedia, Webcam
 
 
@@ -60,7 +54,7 @@ class DownloaderTests(unittest.TestCase):
 
     def test_custom_search_window_stops_at_first_available_minute(self) -> None:
         webcam = Webcam(
-            "Bergfex",
+            "Wide search",
             "https://example.test/{hour}-{minute}.jpg",
             "jpg",
             60,
@@ -186,62 +180,26 @@ class DownloaderTests(unittest.TestCase):
         request = mocked_urlopen.call_args.args[0]
         self.assertEqual(request.get_header("Referer"), "https://www.feratel.com/")
 
-    def test_bergfex_sample_url_keeps_camera_id_and_size_hash(self) -> None:
-        template = (
-            "https://vcdn.bergfex.at/webcams/archive.new/downsized/7/25597/"
-            "{year}/{month}/{day}/25597_{year}-{month}-{day}_{hour}{minute}"
-            "_801ea6616676539b.jpg"
-        )
-        self.assertEqual(bergfex_camera_id(template), "25597")
-        self.assertEqual(bergfex_image_size(template), 3)
-
-    def test_bergfex_download_uses_archive_listing_instead_of_guessing_minutes(
-        self,
-    ) -> None:
+    def test_search_step_skips_minutes_between_published_slots(self) -> None:
         webcam = Webcam(
-            "Les_karellis_vinouve",
-            (
-                "https://vcdn.bergfex.at/webcams/archive.new/downsized/7/25597/"
-                "{year}/{month}/{day}/25597_{year}-{month}-{day}_{hour}{minute}"
-                "_801ea6616676539b.jpg"
-            ),
+            "Stepped search",
+            "https://example.test/{hour}-{minute}.jpg",
             "jpg",
             60,
+            15,
         )
-        listing = [
-            {
-                "hour": 9,
-                "min": 45,
-                "src": "https://vcdn.bergfex.at/too-early.jpg",
-            },
-            {
-                "hour": 10,
-                "min": 15,
-                "src": "https://vcdn.bergfex.at/vinouve.jpg",
-            },
-        ]
-
-        def fake_urlopen(request, timeout):
-            self.assertEqual(timeout, 10)
-            url = request.full_url
-            if "webcamsarchive" in url:
-                self.assertIn("id=25597", url)
-                self.assertIn("date=2026-11-27", url)
-                self.assertIn("size=3", url)
-                return io.BytesIO(json.dumps(listing).encode())
-            self.assertEqual(url, "https://vcdn.bergfex.at/vinouve.jpg")
-            return io.BytesIO(b"image")
+        probe_results = [None, (1280, 720, None)]
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             image_path = Path(temporary_directory) / "image.jpg"
             with (
                 patch(
                     "winterbeelden.downloader.urlopen",
-                    side_effect=fake_urlopen,
+                    side_effect=lambda *args, **kwargs: io.BytesIO(b"image"),
                 ) as mocked_urlopen,
                 patch(
                     "winterbeelden.downloader.probe_media",
-                    return_value=(3293, 720, None),
+                    side_effect=probe_results,
                 ),
             ):
                 media, error = download_first_available(
@@ -252,42 +210,19 @@ class DownloaderTests(unittest.TestCase):
                 )
 
         self.assertEqual(error, "")
-        self.assertEqual(media, DownloadedMedia(image_path, "jpg", 3293, 720, 16))
-        self.assertEqual(mocked_urlopen.call_count, 2)
-
-    def test_bergfex_skips_when_archive_has_no_image_in_the_window(self) -> None:
-        webcam = Webcam(
-            "Les_karellis_vinouve",
-            (
-                "https://vcdn.bergfex.at/webcams/archive.new/downsized/7/25597/"
-                "{year}/{month}/{day}/25597_{year}-{month}-{day}_{hour}{minute}"
-                "_801ea6616676539b.jpg"
-            ),
-            "jpg",
-            60,
+        self.assertEqual(media, DownloadedMedia(image_path, "jpg", 1280, 720, 2))
+        self.assertEqual(
+            [call.args[0].full_url for call in mocked_urlopen.call_args_list],
+            [
+                "https://example.test/10-00.jpg",
+                "https://example.test/10-15.jpg",
+            ],
         )
 
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            image_path = Path(temporary_directory) / "image.jpg"
-            with patch(
-                "winterbeelden.downloader.urlopen",
-                return_value=io.BytesIO(b"[]"),
-            ) as mocked_urlopen:
-                media, error = download_first_available(
-                    webcam,
-                    self.anchor,
-                    image_path,
-                    "ffprobe",
-                )
-
-        self.assertIsNone(media)
-        self.assertEqual(error, "no Bergfex archive image in the search window")
-        self.assertEqual(mocked_urlopen.call_count, 1)
-
-    def test_download_uses_bergfex_referrer_when_requested(self) -> None:
+    def test_download_uses_dcsdesign_host_as_referrer(self) -> None:
         webcam = Webcam(
-            "Bergfex video camera",
-            "https://example.test/latest.mp4?dcsdesign=WTP_bergfex.at",
+            "Design camera",
+            "https://example.test/latest.mp4?dcsdesign=WTP_example.test",
             "mp4",
         )
 
@@ -313,7 +248,7 @@ class DownloaderTests(unittest.TestCase):
         self.assertEqual(error, "")
         self.assertIsNotNone(media)
         request = mocked_urlopen.call_args.args[0]
-        self.assertEqual(request.get_header("Referer"), "https://www.bergfex.at/")
+        self.assertEqual(request.get_header("Referer"), "https://www.example.test/")
 
     def test_probe_media_returns_dimensions_and_duration(self) -> None:
         result = type(

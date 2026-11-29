@@ -45,6 +45,7 @@ class Webcam:
     url_template: str
     media_type: MediaType = "jpg"
     search_minutes: int = MINUTE_ATTEMPTS
+    search_step: int = 1
     area: str | None = None
     altitude_m: int | None = None
 

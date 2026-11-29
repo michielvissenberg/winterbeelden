@@ -127,9 +127,10 @@ class ConfigTests(unittest.TestCase):
                     {
                         "webcams": [
                             {
-                                "name": "Bergfex",
+                                "name": "Wide search",
                                 "type": "jpg",
                                 "search_minutes": 60,
+                                "search_step": 15,
                                 "url_template": "https://example.test/{minute}.jpg",
                             }
                         ]
@@ -144,10 +145,11 @@ class ConfigTests(unittest.TestCase):
             webcams,
             [
                 Webcam(
-                    "Bergfex",
+                    "Wide search",
                     "https://example.test/{minute}.jpg",
                     "jpg",
                     60,
+                    15,
                 )
             ],
         )
@@ -191,6 +193,15 @@ class ConfigTests(unittest.TestCase):
                     {
                         "name": "camera",
                         "search_minutes": True,
+                        "url_template": "https://example.test/{minute}",
+                    }
+                ]
+            },
+            {
+                "webcams": [
+                    {
+                        "name": "camera",
+                        "search_step": 0,
                         "url_template": "https://example.test/{minute}",
                     }
                 ]
