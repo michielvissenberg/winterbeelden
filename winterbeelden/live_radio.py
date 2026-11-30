@@ -67,10 +67,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="directory to search for dated films when --video is omitted (default: videos)",
     )
     parser.add_argument(
+        "--host",
+        default=DEFAULT_HOST,
+        help=f"address the HLS server binds (default: {DEFAULT_HOST})",
+    )
+    parser.add_argument(
+        "--advertise-host",
+        help=(
+            "hostname written into the playlist "
+            "(default: --host, or 127.0.0.1 when --host is 0.0.0.0)"
+        ),
+    )
+    parser.add_argument(
         "--port",
         type=int,
         default=DEFAULT_PORT,
-        help=f"localhost port for the HLS server (default: {DEFAULT_PORT})",
+        help=f"port for the HLS server (default: {DEFAULT_PORT})",
+    )
+    parser.add_argument(
+        "--playlist",
+        type=Path,
+        help="also write the .m3u here and keep it after the stream stops",
     )
     return parser.parse_args(argv)
 
@@ -132,8 +149,16 @@ def m3u_text(title: str, playlist_url: str) -> str:
     return f"#EXTM3U\n#EXTINF:-1,{title}\n{playlist_url}\n"
 
 
-def hls_playlist_url(port: int) -> str:
-    return f"http://{DEFAULT_HOST}:{port}/index.m3u8"
+def public_host(bind_host: str, advertise_host: str | None) -> str:
+    if advertise_host:
+        return advertise_host
+    if bind_host in {"0.0.0.0", "::", "[::]"}:
+        return DEFAULT_HOST
+    return bind_host
+
+
+def hls_playlist_url(port: int, host: str = DEFAULT_HOST) -> str:
+    return f"http://{host}:{port}/index.m3u8"
 
 
 def build_ffmpeg_command(
@@ -188,9 +213,11 @@ def build_ffmpeg_command(
     ]
 
 
-def _start_http_server(hls_dir: Path, port: int) -> http.server.ThreadingHTTPServer:
+def _start_http_server(
+    hls_dir: Path, host: str, port: int
+) -> http.server.ThreadingHTTPServer:
     handler = functools.partial(HLSRequestHandler, directory=str(hls_dir))
-    server = http.server.ThreadingHTTPServer((DEFAULT_HOST, port), handler)
+    server = http.server.ThreadingHTTPServer((host, port), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server
@@ -234,14 +261,23 @@ def run(args: argparse.Namespace) -> int:
     video = resolve_video(args.video, args.videos_dir)
     ice_url = station_url(args.station)
     title = station_title(args.station)
-    playlist_url = hls_playlist_url(args.port)
+    playlist_url = hls_playlist_url(
+        args.port, public_host(args.host, args.advertise_host)
+    )
     hls_dir = Path(tempfile.mkdtemp(prefix="winterbeelden-live-"))
+    playlist_text = m3u_text(title, playlist_url)
     playlist_path = hls_dir / "winterbeelden.m3u"
-    playlist_path.write_text(m3u_text(title, playlist_url), encoding="utf-8")
+    playlist_path.write_text(playlist_text, encoding="utf-8")
+    if args.playlist is not None:
+        args.playlist.parent.mkdir(parents=True, exist_ok=True)
+        args.playlist.write_text(playlist_text, encoding="utf-8")
 
     print(f"Looping {video}")
     print(f"Station {STATION_LABELS.get(args.station, args.station)}")
+    print(f"Stream {playlist_url}")
     print(f"Open this file in VLC: {playlist_path}")
+    if args.playlist is not None:
+        print(f"Jellyfin playlist: {args.playlist}")
 
     stop = threading.Event()
 
@@ -251,7 +287,7 @@ def run(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
 
-    server = _start_http_server(hls_dir, args.port)
+    server = _start_http_server(hls_dir, args.host, args.port)
     try:
         run_stream(ffmpeg, video, ice_url, hls_dir, stop)
     finally:

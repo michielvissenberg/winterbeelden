@@ -13,6 +13,7 @@ from winterbeelden.live_radio import (
     m3u_text,
     newest_film,
     parse_args,
+    public_host,
     resolve_video,
     run_stream,
     station_title,
@@ -27,7 +28,10 @@ class LiveRadioTests(unittest.TestCase):
         self.assertEqual(args.station, "radio1")
         self.assertIsNone(args.video)
         self.assertEqual(args.videos_dir, Path("videos"))
+        self.assertEqual(args.host, "127.0.0.1")
+        self.assertIsNone(args.advertise_host)
         self.assertEqual(args.port, 8080)
+        self.assertIsNone(args.playlist)
 
     def test_parse_args_accepts_klara_and_video(self) -> None:
         args = parse_args(
@@ -86,11 +90,37 @@ class LiveRadioTests(unittest.TestCase):
             resolve_video(Path("missing.mp4"), Path("videos"))
         self.assertIn("video file not found", str(raised.exception))
 
+    def test_public_host_uses_bind_host_for_local_playback(self) -> None:
+        self.assertEqual(public_host("127.0.0.1", None), "127.0.0.1")
+        self.assertEqual(public_host("0.0.0.0", None), "127.0.0.1")
+        self.assertEqual(public_host("0.0.0.0", "winterbeelden"), "winterbeelden")
+
+    def test_parse_args_accepts_jellyfin_playlist_target(self) -> None:
+        args = parse_args(
+            [
+                "--host",
+                "0.0.0.0",
+                "--advertise-host",
+                "winterbeelden",
+                "--port",
+                "8090",
+                "--playlist",
+                "/iptv/winterbeelden.m3u",
+            ]
+        )
+
+        self.assertEqual(args.host, "0.0.0.0")
+        self.assertEqual(args.advertise_host, "winterbeelden")
+        self.assertEqual(args.port, 8090)
+        self.assertEqual(args.playlist, Path("/iptv/winterbeelden.m3u"))
+
     def test_m3u_contains_playlist_url_and_title(self) -> None:
         text = m3u_text("Winterbeelden Radio 1", hls_playlist_url(8080))
         self.assertIn("#EXTM3U", text)
         self.assertIn("Winterbeelden Radio 1", text)
         self.assertIn("http://127.0.0.1:8080/index.m3u8", text)
+        jellyfin = m3u_text("Winterbeelden Radio 1", hls_playlist_url(8090, "winterbeelden"))
+        self.assertIn("http://winterbeelden:8090/index.m3u8", jellyfin)
 
     def test_ffmpeg_command_loops_video_and_maps_radio_audio(self) -> None:
         command = build_ffmpeg_command(

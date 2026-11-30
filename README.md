@@ -54,6 +54,32 @@ The default station is Radio 1. The command serves HLS on `127.0.0.1:8080`
 Open that file in VLC. Leave the process running while you watch; Ctrl+C stops
 the stream and deletes the temporary HLS files.
 
+## Live radio in Jellyfin
+
+This matches a Jellyfin container that uses `network_mode: host` and mounts
+`~/jellyfin/config` at `/config`. Leave that Jellyfin file as it is. From this
+project directory, with a rendered film in `videos/`, start the stream:
+
+```bash
+docker compose up -d --build
+```
+
+The live-radio container also uses the host network and listens on
+`127.0.0.1:8090`, which Jellyfin can open because it shares that network.
+Port `8080` on the host stays free for whatever already uses it. The HLS
+segments stay in a temporary directory. The playlist written to
+`~/jellyfin/config/iptv/winterbeelden.m3u` is kept when the container stops:
+
+```m3u
+#EXTM3U
+#EXTINF:-1,Winterbeelden Radio 1
+http://127.0.0.1:8090/index.m3u8
+```
+
+In the Jellyfin dashboard, add a Live TV M3U tuner and set the playlist file
+to `/config/iptv/winterbeelden.m3u`. Leave `iptv/` out of any movie or show
+library. Set `WINTERBEELDEN_VIDEOS` if the films are not in `./videos`.
+
 ## Choose cameras
 
 Edit the `webcams` array in `webcams.json`. Each entry has a name, a media
