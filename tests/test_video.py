@@ -45,10 +45,11 @@ class VideoTests(unittest.TestCase):
         command = run_mock.call_args.args[0]
         self.assertEqual(duration, 30)
         self.assertEqual(command[command.index("-frames:v") + 1], "900")
-        self.assertIn("h264_nvenc", command)
-        self.assertEqual(command[command.index("-preset") + 1], "p5")
-        self.assertEqual(command[command.index("-cq") + 1], "19")
-        self.assertEqual(command[command.index("-rc") + 1], "vbr")
+        self.assertIn("libx264", command)
+        self.assertEqual(command[command.index("-preset") + 1], "slow")
+        self.assertEqual(command[command.index("-crf") + 1], "18")
+        self.assertNotIn("-rc", command)
+        self.assertNotIn("-cq", command)
         self.assertEqual(command[command.index("-vf") + 1], make_filter(2560, 1080, 900))
         self.assertNotIn("-filter_complex", command)
 
