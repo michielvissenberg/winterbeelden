@@ -42,12 +42,14 @@ class Overlay:
 @dataclass(frozen=True)
 class Webcam:
     name: str
-    url_template: str
+    url_template: str = ""
     media_type: MediaType = "jpg"
     search_minutes: int = MINUTE_ATTEMPTS
     search_step: int = 1
     area: str | None = None
     altitude_m: int | None = None
+    latest_url: str | None = None
+    image_url_key: str | None = None
 
 
 @dataclass(frozen=True)

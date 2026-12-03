@@ -13,6 +13,7 @@ from winterbeelden.constants import MINUTE_ATTEMPTS
 from winterbeelden.models import Area, MediaType, Webcam
 
 URL_FIELDS = {"year", "month", "day", "hour", "minute"}
+LATEST_URL_FIELDS = {"year", "month", "day"}
 MEDIA_TYPES = {"jpg", "mp4"}
 
 
@@ -29,25 +30,37 @@ def parse_capture_time(value: str) -> time:
         ) from exc
 
 
-def validate_url_template(template: str, require_minute: bool = True) -> None:
+def _template_fields(template: str, allowed: set[str]) -> set[str]:
     fields: set[str] = set()
     try:
         for _, field, format_spec, conversion in Formatter().parse(template):
             if field is None:
                 continue
-            if field not in URL_FIELDS or format_spec or conversion:
+            if field not in allowed or format_spec or conversion:
                 raise ValueError(f"unsupported URL template field: {{{field}}}")
             fields.add(field)
     except ValueError as exc:
         raise ValueError(f"invalid URL template {template!r}: {exc}") from exc
+    return fields
 
-    if require_minute and "minute" not in fields:
-        raise ValueError(f"URL template must include {{minute}}: {template}")
 
+def _require_http_url(template: str) -> None:
     sample = format_url_template(template, datetime(2000, 1, 2, 3, 4))
     parsed = urlsplit(sample)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError(f"URL template must produce an HTTP(S) URL: {template}")
+
+
+def validate_url_template(template: str, require_minute: bool = True) -> None:
+    fields = _template_fields(template, URL_FIELDS)
+    if require_minute and "minute" not in fields:
+        raise ValueError(f"URL template must include {{minute}}: {template}")
+    _require_http_url(template)
+
+
+def validate_latest_url(template: str) -> None:
+    _template_fields(template, LATEST_URL_FIELDS)
+    _require_http_url(template)
 
 
 def format_url_template(template: str, moment: datetime) -> str:
@@ -122,6 +135,82 @@ def load_areas(config: dict[str, object], config_path: Path) -> dict[str, Area]:
     return areas
 
 
+def _optional_text(entry: dict[str, object], key: str, index: int) -> str | None:
+    if key not in entry or entry[key] is None:
+        return None
+    value = entry[key]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"webcams entry {index} {key} must be a non-empty string")
+    return value.strip()
+
+
+def _positive_int(entry: dict[str, object], key: str, index: int, default: int) -> int:
+    value = entry.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"webcams entry {index} {key} must be a positive integer")
+    return value
+
+
+def _url_template(
+    entry: dict[str, object],
+    index: int,
+    media_type: MediaType,
+    has_latest: bool,
+) -> str:
+    if "url_template" not in entry or entry["url_template"] is None:
+        template = None
+    else:
+        template = entry["url_template"]
+        if not isinstance(template, str) or not template.strip():
+            raise ValueError(f"webcams entry {index} needs a non-empty url_template")
+        template = template.strip()
+
+    if has_latest:
+        if template is not None:
+            validate_url_template(template, require_minute=False)
+        return template or ""
+
+    if template is None:
+        raise ValueError(f"webcams entry {index} needs a non-empty url_template")
+    validate_url_template(template, require_minute=media_type == "jpg")
+    return template
+
+
+def _webcam_from_entry(entry: dict[str, object], index: int) -> Webcam:
+    if not isinstance(entry, dict):
+        raise ValueError(f"webcams entry {index} must be an object")
+    name = entry.get("name")
+    media_type = entry.get("type", "jpg")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"webcams entry {index} needs a non-empty name")
+    if not is_media_type(media_type):
+        raise ValueError(
+            f"webcams entry {index} type must be one of: "
+            f"{', '.join(sorted(MEDIA_TYPES))}"
+        )
+
+    latest_url = _optional_text(entry, "latest_url", index)
+    image_url_key = _optional_text(entry, "image_url_key", index)
+    if (latest_url is None) != (image_url_key is None):
+        raise ValueError(
+            f"webcams entry {index} latest_url and image_url_key are required together"
+        )
+    if latest_url is not None:
+        validate_latest_url(latest_url)
+
+    return Webcam(
+        name=name.strip(),
+        url_template=_url_template(entry, index, media_type, latest_url is not None),
+        media_type=media_type,
+        search_minutes=_positive_int(entry, "search_minutes", index, MINUTE_ATTEMPTS),
+        search_step=_positive_int(entry, "search_step", index, 1),
+        area=_camera_area(entry, index),
+        altitude_m=_optional_altitude(entry, index),
+        latest_url=latest_url,
+        image_url_key=image_url_key,
+    )
+
+
 def _camera_area(entry: dict[str, object], index: int) -> str | None:
     if "area" not in entry or entry["area"] is None:
         return None
@@ -143,52 +232,10 @@ def load_config(config_path: Path) -> tuple[list[Webcam], dict[str, Area]]:
         raise ValueError("configuration contains no webcams")
 
     areas = load_areas(config, config_path)
-    webcams: list[Webcam] = []
-    for index, entry in enumerate(config["webcams"], start=1):
-        if not isinstance(entry, dict):
-            raise ValueError(f"webcams entry {index} must be an object")
-        name = entry.get("name")
-        template = entry.get("url_template")
-        media_type = entry.get("type", "jpg")
-        search_minutes = entry.get("search_minutes", MINUTE_ATTEMPTS)
-        search_step = entry.get("search_step", 1)
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"webcams entry {index} needs a non-empty name")
-        if not isinstance(template, str) or not template.strip():
-            raise ValueError(f"webcams entry {index} needs a non-empty url_template")
-        if not is_media_type(media_type):
-            raise ValueError(
-                f"webcams entry {index} type must be one of: "
-                f"{', '.join(sorted(MEDIA_TYPES))}"
-            )
-        if (
-            isinstance(search_minutes, bool)
-            or not isinstance(search_minutes, int)
-            or search_minutes < 1
-        ):
-            raise ValueError(
-                f"webcams entry {index} search_minutes must be a positive integer"
-            )
-        if (
-            isinstance(search_step, bool)
-            or not isinstance(search_step, int)
-            or search_step < 1
-        ):
-            raise ValueError(
-                f"webcams entry {index} search_step must be a positive integer"
-            )
-        validate_url_template(template, require_minute=media_type == "jpg")
-        webcams.append(
-            Webcam(
-                name=name.strip(),
-                url_template=template,
-                media_type=media_type,
-                search_minutes=search_minutes,
-                search_step=search_step,
-                area=_camera_area(entry, index),
-                altitude_m=_optional_altitude(entry, index),
-            )
-        )
+    webcams = [
+        _webcam_from_entry(entry, index)
+        for index, entry in enumerate(config["webcams"], start=1)
+    ]
     return webcams, areas
 
 

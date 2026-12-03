@@ -36,7 +36,7 @@ python3 webcam.py --config my-webcams.json
 
 Run `python3 webcam.py --help` to see all options. Each run writes
 `winterbeelden_YYYY-MM-DD.mp4` to the output directory (`videos/` by default).
-The output is 1080p and silent. Running it again for the same date replaces
+The output is 1280×720 and silent. Running it again for the same date replaces
 that day's output.
 
 ## Live radio in VLC
@@ -107,6 +107,14 @@ type, and a URL or URL template:
       "url_template": "https://example.test/{year}/{month}/{day}/{hour}{minute}.jpg"
     },
     {
+      "name": "Archive example",
+      "type": "jpg",
+      "area": "val-thorens",
+      "altitude_m": 2400,
+      "latest_url": "https://example.test/archive?date={year}-{month}-{day}",
+      "image_url_key": "src"
+    },
+    {
       "name": "Feratel example",
       "type": "mp4",
       "url_template": "https://example.test/streams/latest.mp4?dcsdesign=WTP_feratel.com"
@@ -151,9 +159,9 @@ available.
 
 ### JPG snapshots
 
-Use `"type": "jpg"` and a URL template containing `{minute}`. Templates can
-also use `{year}`, `{month}`, `{day}`, and `{hour}`. Date and time values are
-zero-padded, so a template such as
+Use `"type": "jpg"` with either an archive lookup or a URL template containing
+`{minute}`. Templates can also use `{year}`, `{month}`, `{day}`, and `{hour}`.
+Date and time values are zero-padded, so a template such as
 `.../{year}/{month}/{day}/{hour}-{minute}.jpg` becomes
 `.../2026/11/27/10-00.jpg`.
 
@@ -173,10 +181,35 @@ search window, that camera is skipped. A 404 usually means that no image is
 available at that generated timestamp; try a different `--time`, a wider
 `search_minutes` window, or a matching `search_step`.
 
+### Archive lookup
+
+Set `latest_url` and `image_url_key` together when a JPG source publishes the
+day's pictures as a JSON array. `url_template` can be left out. `search_minutes`,
+`search_step`, and `--time` are not used for that camera.
+
+`latest_url` may contain `{year}`, `{month}`, and `{day}`:
+
+```text
+https://example.test/archive?date={year}-{month}-{day}
+```
+
+The program requests that URL for the computer's local date and ignores the
+hour and minute. The body must be a JSON array. It downloads the value of
+`image_url_key` on the last object (for the example above, `src`). That value
+must be an absolute `http` or `https` URL, and it is requested once.
+
+An empty array is tried again for the previous local date. The camera is
+skipped when that list is empty too, or when the lookup cannot be used: an
+HTTP error, a body that is not a JSON array, a missing or non-HTTP image URL,
+or a file that is not a readable image. An earlier item in the list is not
+tried, and the program does not fall back to the minute search.
+
+A JPG without `latest_url` still needs `{minute}` in `url_template`.
+
 ### MP4 clips
 
 Use `"type": "mp4"`. A fixed, directly downloadable MP4 URL does not need
-date/time placeholders. The program downloads the file and uses its first 30
+date/time placeholders. The program downloads the file and uses its first 60
 seconds, or the whole clip if it is shorter. If an MP4 URL template includes
 `{minute}`, it is checked using the same `search_minutes` rule as a JPG source.
 
@@ -188,9 +221,9 @@ named after `WTP_`.
 
 - Cameras appear in the final video in the order listed in `webcams.json`.
 - JPG images wider than 16:9 are cropped and smoothly panned from left to right
-  for 30 seconds. Other JPG images are centered for 10 seconds. This timing is
+  for 30 seconds. Other JPG images are centered for 5 seconds. This timing is
   based on aspect ratio, not image resolution.
-- MP4 clips are centered and cropped to fill a 1920x1080 frame. Their audio is
+- MP4 clips are centered and cropped to fill a 1280x720 frame. Their audio is
   discarded.
 - Segments are encoded with H.264 at a high quality setting and combined
   without adding transitions. Total runtime depends on which sources succeed;

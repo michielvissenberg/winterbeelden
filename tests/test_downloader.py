@@ -1,9 +1,12 @@
 import io
+import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import URLError
 
 from winterbeelden.constants import MINUTE_ATTEMPTS
 from winterbeelden.downloader import download_first_available, probe_media
@@ -249,6 +252,200 @@ class DownloaderTests(unittest.TestCase):
         self.assertIsNotNone(media)
         request = mocked_urlopen.call_args.args[0]
         self.assertEqual(request.get_header("Referer"), "https://www.example.test/")
+
+    def _archive_camera(self, **overrides: object) -> Webcam:
+        webcam = Webcam(
+            "Archive camera",
+            latest_url="https://example.test/archive?date={year}-{month}-{day}",
+            image_url_key="src",
+        )
+        return replace(webcam, **overrides)
+
+    def test_archive_lookup_uses_the_local_date_and_ignores_the_clock(self) -> None:
+        payload = [{"src": "https://cdn.example.test/older.jpg"}, {"src": "https://cdn.example.test/newest.jpg"}]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "image.jpg"
+            with (
+                patch(
+                    "winterbeelden.downloader.urlopen",
+                    side_effect=[
+                        io.BytesIO(json.dumps(payload).encode()),
+                        io.BytesIO(b"image"),
+                    ],
+                ) as mocked_urlopen,
+                patch(
+                    "winterbeelden.downloader.probe_media",
+                    return_value=(1280, 720, None),
+                ),
+            ):
+                media, error = download_first_available(
+                    self._archive_camera(
+                        search_minutes=60,
+                        search_step=15,
+                        url_template="https://example.test/{minute}.jpg",
+                    ),
+                    datetime(2026, 12, 3, 16, 40),
+                    image_path,
+                    "ffprobe",
+                )
+            downloaded = image_path.read_bytes()
+
+        self.assertEqual(error, "")
+        self.assertEqual(downloaded, b"image")
+        self.assertEqual(media, DownloadedMedia(image_path, "jpg", 1280, 720, 1))
+        self.assertEqual(
+            [call.args[0].full_url for call in mocked_urlopen.call_args_list],
+            [
+                "https://example.test/archive?date=2026-12-03",
+                "https://cdn.example.test/newest.jpg",
+            ],
+        )
+
+    def test_empty_archive_uses_yesterdays_last_image(self) -> None:
+        yesterday = [
+            {"src": "https://cdn.example.test/older.jpg"},
+            {"file": "https://cdn.example.test/newest.jpg"},
+        ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "image.jpg"
+            with (
+                patch(
+                    "winterbeelden.downloader.urlopen",
+                    side_effect=[
+                        io.BytesIO(b"[]"),
+                        io.BytesIO(json.dumps(yesterday).encode()),
+                        io.BytesIO(b"image"),
+                    ],
+                ) as mocked_urlopen,
+                patch(
+                    "winterbeelden.downloader.probe_media",
+                    return_value=(800, 600, None),
+                ),
+            ):
+                media, error = download_first_available(
+                    self._archive_camera(image_url_key="file"),
+                    datetime(2026, 12, 3, 16, 40),
+                    image_path,
+                    "ffprobe",
+                )
+            downloaded = image_path.read_bytes()
+
+        self.assertEqual(error, "")
+        self.assertEqual(media, DownloadedMedia(image_path, "jpg", 800, 600, 1))
+        self.assertEqual(downloaded, b"image")
+        self.assertEqual(
+            [call.args[0].full_url for call in mocked_urlopen.call_args_list],
+            [
+                "https://example.test/archive?date=2026-12-03",
+                "https://example.test/archive?date=2026-12-02",
+                "https://cdn.example.test/newest.jpg",
+            ],
+        )
+
+    def test_empty_archive_on_both_days_skips_the_camera(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "image.jpg"
+            with patch(
+                "winterbeelden.downloader.urlopen",
+                side_effect=[io.BytesIO(b"[]"), io.BytesIO(b"[]")],
+            ) as mocked_urlopen:
+                media, error = download_first_available(
+                    self._archive_camera(),
+                    datetime(2026, 12, 3, 16, 40),
+                    image_path,
+                    "ffprobe",
+                )
+            self.assertFalse(image_path.exists())
+
+        self.assertIsNone(media)
+        self.assertEqual(error, "no usable jpg was returned")
+        self.assertEqual(mocked_urlopen.call_count, 2)
+
+    def test_bad_archive_response_skips_without_a_second_request(self) -> None:
+        cases = (
+            URLError("offline"),
+            io.BytesIO(b"not json"),
+            io.BytesIO(b'{"src": "https://cdn.example.test/newest.jpg"}'),
+        )
+        for response in cases:
+            with self.subTest(response=response):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    image_path = Path(temporary_directory) / "image.jpg"
+                    with patch(
+                        "winterbeelden.downloader.urlopen",
+                        side_effect=[response],
+                    ) as mocked_urlopen:
+                        media, error = download_first_available(
+                            self._archive_camera(),
+                            datetime(2026, 12, 3, 16, 40),
+                            image_path,
+                            "ffprobe",
+                        )
+
+                self.assertIsNone(media)
+                self.assertTrue(error)
+                self.assertEqual(mocked_urlopen.call_count, 1)
+                if isinstance(response, URLError):
+                    self.assertIn("URLError", error)
+
+    def test_missing_or_non_http_image_key_skips_without_downloading(self) -> None:
+        bodies = (
+            b"[{}]",
+            b'[{"src": "/relative.jpg"}]',
+            b'[{"src": "ftp://example.test/image.jpg"}]',
+            b'[{"other": "https://cdn.example.test/newest.jpg"}]',
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                with tempfile.TemporaryDirectory() as temporary_directory:
+                    image_path = Path(temporary_directory) / "image.jpg"
+                    with patch(
+                        "winterbeelden.downloader.urlopen",
+                        return_value=io.BytesIO(body),
+                    ) as mocked_urlopen:
+                        media, error = download_first_available(
+                            self._archive_camera(),
+                            datetime(2026, 12, 3, 16, 40),
+                            image_path,
+                            "ffprobe",
+                        )
+
+                self.assertIsNone(media)
+                self.assertEqual(error, "no usable jpg was returned")
+                self.assertEqual(mocked_urlopen.call_count, 1)
+
+    def test_unreadable_archive_image_skips_without_another_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "image.jpg"
+            with (
+                patch(
+                    "winterbeelden.downloader.urlopen",
+                    side_effect=[
+                        io.BytesIO(b'[{"src": "https://cdn.example.test/newest.jpg"}]'),
+                        io.BytesIO(b"not an image"),
+                    ],
+                ) as mocked_urlopen,
+                patch("winterbeelden.downloader.probe_media", return_value=None),
+            ):
+                media, error = download_first_available(
+                    self._archive_camera(),
+                    datetime(2026, 12, 3, 16, 40),
+                    image_path,
+                    "ffprobe",
+                )
+            self.assertFalse(image_path.exists())
+
+        self.assertIsNone(media)
+        self.assertEqual(error, "response was not a readable jpg")
+        self.assertEqual(
+            [call.args[0].full_url for call in mocked_urlopen.call_args_list],
+            [
+                "https://example.test/archive?date=2026-12-03",
+                "https://cdn.example.test/newest.jpg",
+            ],
+        )
 
     def test_probe_media_returns_dimensions_and_duration(self) -> None:
         result = type(

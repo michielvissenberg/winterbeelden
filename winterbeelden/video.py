@@ -393,8 +393,6 @@ def render_clip(
             VIDEO_PRESET,
             "-crf",
             str(VIDEO_CRF),
-            # GPU (h264_nvenc): drop -crf and use
-            # "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
             "-pix_fmt",
             "yuv420p",
             str(clip_path),

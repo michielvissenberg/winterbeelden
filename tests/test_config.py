@@ -423,6 +423,127 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "finite"):
                 load_config(config_path)
 
+    def test_latest_url_formats_the_local_date(self) -> None:
+        template = "https://example.test/archive?date={year}-{month}-{day}"
+
+        url = format_url_template(template, datetime(2026, 12, 3, 16, 40))
+
+        self.assertEqual(url, "https://example.test/archive?date=2026-12-03")
+
+    def test_load_webcams_accepts_archive_lookup_without_url_template(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "webcams.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "webcams": [
+                            {
+                                "name": "  Archive camera  ",
+                                "type": "jpg",
+                                "latest_url": (
+                                    " https://example.test/archive"
+                                    "?date={year}-{month}-{day} "
+                                ),
+                                "image_url_key": " src ",
+                                "search_minutes": 60,
+                                "search_step": 15,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            webcams = load_webcams(config_path)
+
+        self.assertEqual(
+            webcams,
+            [
+                Webcam(
+                    "Archive camera",
+                    "",
+                    "jpg",
+                    60,
+                    15,
+                    latest_url="https://example.test/archive?date={year}-{month}-{day}",
+                    image_url_key="src",
+                )
+            ],
+        )
+
+    def test_archive_lookup_rejects_unpaired_or_invalid_fields(self) -> None:
+        invalid_configs = (
+            {
+                "webcams": [
+                    {
+                        "name": "camera",
+                        "latest_url": "https://example.test/archive?date={year}-{month}-{day}",
+                    }
+                ]
+            },
+            {
+                "webcams": [
+                    {
+                        "name": "camera",
+                        "image_url_key": "src",
+                        "url_template": "https://example.test/{minute}.jpg",
+                    }
+                ]
+            },
+            {
+                "webcams": [
+                    {
+                        "name": "camera",
+                        "latest_url": "https://example.test/archive?date={hour}",
+                        "image_url_key": "src",
+                    }
+                ]
+            },
+            {
+                "webcams": [
+                    {
+                        "name": "camera",
+                        "latest_url": "https://example.test/archive?date={minute}",
+                        "image_url_key": "src",
+                    }
+                ]
+            },
+            {
+                "webcams": [
+                    {
+                        "name": "camera",
+                        "latest_url": "file:///archive-{day}.json",
+                        "image_url_key": "src",
+                    }
+                ]
+            },
+            {
+                "webcams": [
+                    {
+                        "name": "camera",
+                        "latest_url": " ",
+                        "image_url_key": "src",
+                    }
+                ]
+            },
+            {
+                "webcams": [
+                    {
+                        "name": "camera",
+                        "type": "jpg",
+                        "url_template": "https://example.test/fixed.jpg",
+                    }
+                ]
+            },
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "webcams.json"
+            for config in invalid_configs:
+                with self.subTest(config=config):
+                    config_path.write_text(json.dumps(config), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        load_webcams(config_path)
+
     def test_load_webcams_reports_missing_and_invalid_json_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "webcams.json"

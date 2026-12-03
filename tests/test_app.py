@@ -6,7 +6,7 @@ from datetime import datetime, time
 from pathlib import Path
 from unittest.mock import patch
 
-from winterbeelden.app import build_overlay, main, parse_args
+from winterbeelden.app import _download_webcams, build_overlay, main, parse_args
 from winterbeelden.models import Area, DownloadedMedia, ForecastDay, Webcam
 from winterbeelden.weather import ForecastCache
 
@@ -103,6 +103,47 @@ class AppTests(unittest.TestCase):
             self.assertIn("no usable webcam media", stderr.getvalue())
             combine_mock.assert_not_called()
             self.assertEqual(list(output_dir.glob("winterbeelden_*.mp4")), [])
+
+    def test_lookup_camera_omits_the_candidate_counter(self) -> None:
+        webcam = Webcam(
+            "Archive",
+            latest_url="https://example.test/archive?date={year}-{month}-{day}",
+            image_url_key="src",
+        )
+        media = DownloadedMedia(Path("source-000.jpg"), "jpg", 800, 600, 1)
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with (
+                patch("winterbeelden.app.download_first_available", return_value=(media, "")),
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+            ):
+                _download_webcams(
+                    [webcam],
+                    datetime(2026, 12, 3, 10, 0),
+                    Path(temporary_directory),
+                    "ffprobe",
+                )
+
+        text = stdout.getvalue()
+        self.assertIn("Downloaded Archive (800x600)", text)
+        self.assertNotIn("candidate", text)
+        self.assertNotIn("direct URL", text)
+
+    def test_minute_search_still_reports_the_candidate_counter(self) -> None:
+        webcam = Webcam("Slope", "https://example.test/{minute}.jpg", search_minutes=15)
+        media = DownloadedMedia(Path("source-000.jpg"), "jpg", 800, 600, 3)
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with (
+                patch("winterbeelden.app.download_first_available", return_value=(media, "")),
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+            ):
+                _download_webcams(
+                    [webcam],
+                    datetime(2026, 12, 3, 10, 0),
+                    Path(temporary_directory),
+                    "ffprobe",
+                )
+
+        self.assertIn("candidate 3/15", stdout.getvalue())
 
     def test_null_altitude_does_not_request_a_forecast(self) -> None:
         webcam = Webcam(

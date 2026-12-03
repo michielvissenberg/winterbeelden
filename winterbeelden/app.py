@@ -87,10 +87,11 @@ def _download_webcams(
                 details = f"{image.width}x{image.height}"
                 if image.media_type == "mp4" and image.duration is not None:
                     details += f", {image.duration:.1f}s"
-                if "{minute}" in webcam.url_template:
-                    details += f", candidate {image.attempt}/{webcam.search_minutes}"
-                else:
-                    details += ", direct URL"
+                if not webcam.latest_url:
+                    if "{minute}" in webcam.url_template:
+                        details += f", candidate {image.attempt}/{webcam.search_minutes}"
+                    else:
+                        details += ", direct URL"
                 print(f"Downloaded {webcam.name} ({details})")
     return results
 

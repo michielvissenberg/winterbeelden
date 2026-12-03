@@ -1,10 +1,10 @@
-"""Download the first readable image for a webcam."""
+"""Download one readable image or video for a webcam."""
 
 import json
 import math
 import shutil
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
@@ -70,58 +70,149 @@ def request_headers(url: str) -> dict[str, str]:
     return headers
 
 
-def download_first_available(
+def _download_error(exc: URLError | OSError) -> str:
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _unusable(webcam: Webcam) -> str:
+    return f"no usable {webcam.media_type} was returned"
+
+
+def _download_url(url: str, source_path: Path) -> None:
+    request = Request(url, headers=request_headers(url))
+    with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+        with source_path.open("wb") as output:
+            shutil.copyfileobj(response, output)
+
+
+def _media_from_file(
+    webcam: Webcam,
+    source_path: Path,
+    ffprobe: str,
+    attempt: int,
+) -> tuple[DownloadedMedia | None, str]:
+    media_info = probe_media(source_path, ffprobe)
+    if media_info is None:
+        source_path.unlink(missing_ok=True)
+        return None, f"response was not a readable {webcam.media_type}"
+
+    width, height, duration = media_info
+    if webcam.media_type == "mp4" and (duration is None or duration <= 0):
+        source_path.unlink(missing_ok=True)
+        return None, "video did not have a valid duration"
+    if webcam.media_type == "jpg":
+        duration = None
+    return (
+        DownloadedMedia(
+            path=source_path,
+            media_type=webcam.media_type,
+            width=width,
+            height=height,
+            attempt=attempt,
+            duration=duration,
+        ),
+        "",
+    )
+
+
+def _absolute_http_url(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    return value
+
+
+def _archive_entries(webcam: Webcam, moment: datetime) -> list[object] | str:
+    url = format_url_template(webcam.latest_url or "", moment)
+    request = Request(url, headers=request_headers(url))
+    try:
+        with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+            body = response.read()
+    except (URLError, OSError) as exc:
+        return _download_error(exc)
+
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _unusable(webcam)
+    if not isinstance(payload, list):
+        return _unusable(webcam)
+    return payload
+
+
+def _download_latest(
+    webcam: Webcam,
+    anchor: datetime,
+    source_path: Path,
+    ffprobe: str,
+) -> tuple[DownloadedMedia | None, str]:
+    if not webcam.latest_url or not webcam.image_url_key:
+        return None, _unusable(webcam)
+
+    local_day = anchor.replace(hour=0, minute=0, second=0, microsecond=0)
+    for moment in (local_day, local_day - timedelta(days=1)):
+        entries = _archive_entries(webcam, moment)
+        if isinstance(entries, str):
+            return None, entries
+        if not entries:
+            continue
+
+        newest = entries[-1]
+        image_url = (
+            _absolute_http_url(newest.get(webcam.image_url_key))
+            if isinstance(newest, dict)
+            else None
+        )
+        if image_url is None:
+            return None, _unusable(webcam)
+        try:
+            _download_url(image_url, source_path)
+        except (URLError, OSError) as exc:
+            source_path.unlink(missing_ok=True)
+            return None, _download_error(exc)
+        return _media_from_file(webcam, source_path, ffprobe, attempt=1)
+
+    return None, _unusable(webcam)
+
+
+def _download_candidates(
     webcam: Webcam,
     anchor: datetime,
     source_path: Path,
     ffprobe: str,
 ) -> tuple[DownloadedMedia | None, str]:
     candidates = (
-        candidate_datetimes(
-            anchor,
-            webcam.search_minutes,
-            webcam.search_step,
-        )
+        candidate_datetimes(anchor, webcam.search_minutes, webcam.search_step)
         if "{minute}" in webcam.url_template
         else [anchor]
     )
-    last_error = f"no usable {webcam.media_type} was returned"
+    last_error = _unusable(webcam)
     for attempt, candidate_time in enumerate(candidates, start=1):
         url = format_url_template(webcam.url_template, candidate_time)
-        request = Request(url, headers=request_headers(url))
         try:
-            response = urlopen(request, timeout=DOWNLOAD_TIMEOUT_SECONDS)
+            _download_url(url, source_path)
         except (URLError, OSError) as exc:
-            last_error = f"{type(exc).__name__}: {exc}"
+            last_error = _download_error(exc)
             source_path.unlink(missing_ok=True)
             continue
 
-        with response:
-            with source_path.open("wb") as image_file:
-                shutil.copyfileobj(response, image_file)
-
-        media_info = probe_media(source_path, ffprobe)
-        if media_info is None:
-            last_error = f"response was not a readable {webcam.media_type}"
-            source_path.unlink(missing_ok=True)
+        media, error = _media_from_file(webcam, source_path, ffprobe, attempt)
+        if media is None:
+            last_error = error
             continue
-        width, height, duration = media_info
-        if webcam.media_type == "mp4" and (duration is None or duration <= 0):
-            last_error = "video did not have a valid duration"
-            source_path.unlink(missing_ok=True)
-            continue
-        if webcam.media_type == "jpg":
-            duration = None
-        return (
-            DownloadedMedia(
-                path=source_path,
-                media_type=webcam.media_type,
-                width=width,
-                height=height,
-                attempt=attempt,
-                duration=duration,
-            ),
-            "",
-        )
+        return media, ""
 
     return None, last_error
+
+
+def download_first_available(
+    webcam: Webcam,
+    anchor: datetime,
+    source_path: Path,
+    ffprobe: str,
+) -> tuple[DownloadedMedia | None, str]:
+    if webcam.latest_url:
+        return _download_latest(webcam, anchor, source_path, ffprobe)
+    return _download_candidates(webcam, anchor, source_path, ffprobe)

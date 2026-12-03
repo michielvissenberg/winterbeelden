@@ -4,6 +4,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from winterbeelden.constants import (
+    FPS,
+    FRAME_HEIGHT,
+    FRAME_WIDTH,
+    OVERLAY_MARGIN,
+    PAN_SECONDS,
+    STILL_SECONDS,
+    VIDEO_CRF,
+    VIDEO_ENCODER,
+    VIDEO_PRESET,
+    VIDEO_SECONDS,
+)
 from winterbeelden.models import DownloadedMedia, ForecastBar, ForecastDay, Overlay
 from winterbeelden.video import (
     combine_clips,
@@ -19,21 +31,22 @@ from winterbeelden.video import (
 
 class VideoTests(unittest.TestCase):
     def test_segment_duration_changes_at_16_by_9_boundary(self) -> None:
-        self.assertEqual(segment_seconds(1920, 1080), 10)
-        self.assertEqual(segment_seconds(2560, 1440), 10)
-        self.assertEqual(segment_seconds(2561, 1440), 30)
+        self.assertEqual(segment_seconds(1920, 1080), STILL_SECONDS)
+        self.assertEqual(segment_seconds(2560, 1440), STILL_SECONDS)
+        self.assertEqual(segment_seconds(2561, 1440), PAN_SECONDS)
 
     def test_pan_filter_sweeps_across_source_width(self) -> None:
-        video_filter = make_filter(2560, 1080, 900)
+        frame_count = PAN_SECONDS * FPS
+        video_filter = make_filter(2560, 1080, frame_count)
 
-        self.assertIn("scale=-2:1080", video_filter)
-        self.assertIn("(in_w-out_w)*n/899", video_filter)
+        self.assertIn(f"scale=-2:{FRAME_HEIGHT}", video_filter)
+        self.assertIn(f"(in_w-out_w)*n/{frame_count - 1}", video_filter)
         self.assertIn("(in_h-out_h)/2", video_filter)
 
     def test_still_filter_centers_image(self) -> None:
         video_filter = make_filter(1920, 1080, 300)
 
-        self.assertIn("scale=1920:-2", video_filter)
+        self.assertIn(f"scale={FRAME_WIDTH}:-2", video_filter)
         self.assertIn("x='(in_w-out_w)/2'", video_filter)
         self.assertIn("y='(in_h-out_h)/2'", video_filter)
 
@@ -43,24 +56,24 @@ class VideoTests(unittest.TestCase):
             duration = render_clip(image, Path("clip.mp4"), "ffmpeg")
 
         command = run_mock.call_args.args[0]
-        self.assertEqual(duration, 30)
-        self.assertEqual(command[command.index("-frames:v") + 1], "900")
-        self.assertIn("libx264", command)
-        self.assertEqual(command[command.index("-preset") + 1], "slow")
-        self.assertEqual(command[command.index("-crf") + 1], "18")
+        self.assertEqual(duration, PAN_SECONDS)
+        self.assertEqual(command[command.index("-frames:v") + 1], str(PAN_SECONDS * FPS))
+        self.assertIn(VIDEO_ENCODER, command)
+        self.assertEqual(command[command.index("-preset") + 1], VIDEO_PRESET)
+        self.assertEqual(command[command.index("-crf") + 1], str(VIDEO_CRF))
         self.assertNotIn("-rc", command)
         self.assertNotIn("-cq", command)
         self.assertEqual(command[command.index("-vf") + 1], make_filter(2560, 1080, 900))
         self.assertNotIn("-filter_complex", command)
 
-    def test_render_video_uses_first_30_seconds_without_audio(self) -> None:
-        video = DownloadedMedia(Path("source.mp4"), "mp4", 2560, 1440, 1, 45.0)
+    def test_render_video_uses_configured_prefix_without_audio(self) -> None:
+        video = DownloadedMedia(Path("source.mp4"), "mp4", 2560, 1440, 1, 90.0)
         with patch("winterbeelden.video.run_ffmpeg") as run_mock:
             duration = render_clip(video, Path("clip.mp4"), "ffmpeg")
 
         command = run_mock.call_args.args[0]
-        self.assertEqual(duration, 30)
-        self.assertEqual(command[command.index("-frames:v") + 1], "900")
+        self.assertEqual(duration, VIDEO_SECONDS)
+        self.assertEqual(command[command.index("-frames:v") + 1], str(VIDEO_SECONDS * FPS))
         self.assertEqual(command[command.index("-vf") + 1], make_video_filter())
         self.assertNotIn("-filter_complex", command)
         self.assertIn("-an", command)
@@ -125,8 +138,8 @@ class VideoTests(unittest.TestCase):
         without_rows = forecast_layout(ForecastBar("Val Thorens", 3200, None))
         without_altitude = forecast_layout(ForecastBar("Saint-Sorlin-d'Arves", None, days))
 
-        self.assertEqual(full.box_x, 1920 - full.box_w - 32)
-        self.assertEqual(full.box_y, 1080 - full.box_h - 32)
+        self.assertEqual(full.box_x, FRAME_WIDTH - full.box_w - OVERLAY_MARGIN)
+        self.assertEqual(full.box_y, FRAME_HEIGHT - full.box_h - OVERLAY_MARGIN)
         self.assertLess(without_rows.box_h, full.box_h)
         self.assertLess(without_altitude.box_h, full.box_h)
         self.assertFalse(any(line.text.endswith(" m") for line in without_altitude.lines))

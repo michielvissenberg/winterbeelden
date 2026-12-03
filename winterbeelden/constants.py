@@ -1,14 +1,14 @@
 """Shared settings for downloading and rendering webcam images."""
 
 FPS = 30
-FRAME_WIDTH = 1280 # 1920
-FRAME_HEIGHT = 720 # 1080
+FRAME_WIDTH = 1280
+FRAME_HEIGHT = 720
 PAN_SECONDS = 30
 STILL_SECONDS = 5
 VIDEO_SECONDS = 60
-VIDEO_ENCODER = "libx264"  # GPU: "h264_nvenc"
-VIDEO_PRESET = "fast"  # GPU: "p5"
-VIDEO_CRF = 18  # GPU: VIDEO_CQ = 19, then use -cq instead of -crf
+VIDEO_ENCODER = "libx264"
+VIDEO_PRESET = "fast"
+VIDEO_CRF = 18
 MINUTE_ATTEMPTS = 15
 DOWNLOAD_TIMEOUT_SECONDS = 10
 DOWNLOAD_WORKERS = 5
