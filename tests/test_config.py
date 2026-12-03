@@ -544,6 +544,57 @@ class ConfigTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         load_webcams(config_path)
 
+    def test_map_path_is_optional_and_resolved_beside_the_config(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            config_path = root / "webcams.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "webcams": [
+                            {
+                                "name": "With map",
+                                "url_template": "https://example.test/{minute}.jpg",
+                                "map": " assets/maps/vt-tyrolienne.png ",
+                            },
+                            {
+                                "name": "Without map",
+                                "url_template": "https://example.test/{minute}.jpg",
+                            },
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            webcams = load_webcams(config_path)
+
+        self.assertEqual(webcams[0].map, root / "assets/maps/vt-tyrolienne.png")
+        self.assertIsNone(webcams[1].map)
+
+    def test_map_rejects_values_that_are_not_a_non_empty_string(self) -> None:
+        invalid_maps = (3, "", "  ", True)
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_path = Path(temporary_directory) / "webcams.json"
+            for map_value in invalid_maps:
+                with self.subTest(map_value=map_value):
+                    config_path.write_text(
+                        json.dumps(
+                            {
+                                "webcams": [
+                                    {
+                                        "name": "camera",
+                                        "url_template": "https://example.test/{minute}.jpg",
+                                        "map": map_value,
+                                    }
+                                ]
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(ValueError, "map must be a non-empty string"):
+                        load_webcams(config_path)
+
     def test_load_webcams_reports_missing_and_invalid_json_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             config_path = Path(temporary_directory) / "webcams.json"

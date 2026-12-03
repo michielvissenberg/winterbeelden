@@ -212,6 +212,32 @@ class AppTests(unittest.TestCase):
         self.assertEqual(overlay.forecast.altitude_m, 3200)
         self.assertEqual(overlay.forecast.days, days)
 
+    def test_map_is_kept_when_the_file_can_be_read(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            map_path = Path(temporary_directory) / "map.png"
+            map_path.write_bytes(b"png")
+            webcam = Webcam("VT_Tyrolienne", "https://example.test/{minute}.jpg", map=map_path)
+            overlay = build_overlay(webcam, {}, ForecastCache())
+
+        self.assertIsNotNone(overlay)
+        assert overlay is not None
+        self.assertEqual(overlay.map, map_path)
+        self.assertIsNone(overlay.logo)
+        self.assertIsNone(overlay.forecast)
+
+    def test_missing_map_warns_and_is_left_off_the_overlay(self) -> None:
+        webcam = Webcam(
+            "VT_Tyrolienne",
+            "https://example.test/{minute}.jpg",
+            map=Path("assets/maps/missing.png"),
+        )
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            overlay = build_overlay(webcam, {}, ForecastCache())
+
+        self.assertIsNone(overlay)
+        self.assertIn("map not found", stdout.getvalue())
+        self.assertIn("assets/maps/missing.png", stdout.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

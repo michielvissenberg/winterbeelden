@@ -176,7 +176,17 @@ def _url_template(
     return template
 
 
-def _webcam_from_entry(entry: dict[str, object], index: int) -> Webcam:
+def _map_path(entry: dict[str, object], index: int, config_path: Path) -> Path | None:
+    text = _optional_text(entry, "map", index)
+    if text is None:
+        return None
+    path = Path(text)
+    if not path.is_absolute():
+        path = config_path.parent / path
+    return path
+
+
+def _webcam_from_entry(entry: dict[str, object], index: int, config_path: Path) -> Webcam:
     if not isinstance(entry, dict):
         raise ValueError(f"webcams entry {index} must be an object")
     name = entry.get("name")
@@ -208,6 +218,7 @@ def _webcam_from_entry(entry: dict[str, object], index: int) -> Webcam:
         altitude_m=_optional_altitude(entry, index),
         latest_url=latest_url,
         image_url_key=image_url_key,
+        map=_map_path(entry, index, config_path),
     )
 
 
@@ -233,7 +244,7 @@ def load_config(config_path: Path) -> tuple[list[Webcam], dict[str, Area]]:
 
     areas = load_areas(config, config_path)
     webcams = [
-        _webcam_from_entry(entry, index)
+        _webcam_from_entry(entry, index, config_path)
         for index, entry in enumerate(config["webcams"], start=1)
     ]
     return webcams, areas

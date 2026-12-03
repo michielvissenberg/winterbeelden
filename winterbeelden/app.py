@@ -1,6 +1,7 @@
 """Command-line interface and webcam video-generation workflow."""
 
 import argparse
+import os
 import shutil
 import sys
 import tempfile
@@ -140,9 +141,23 @@ def build_overlay(
 ) -> Overlay | None:
     logo = logo_for(webcam, areas)
     forecast = forecast_bar_for(webcam, areas, forecasts)
-    if logo is None and forecast is None:
+    map_image = map_for(webcam)
+    if logo is None and forecast is None and map_image is None:
         return None
-    return Overlay(logo=logo, forecast=forecast)
+    return Overlay(logo=logo, forecast=forecast, map=map_image)
+
+
+def map_for(webcam: Webcam) -> Path | None:
+    path = webcam.map
+    if path is None:
+        return None
+    if not path.is_file():
+        print(f"Warning: {webcam.name} map not found at {path}; rendering without a map")
+        return None
+    if not os.access(path, os.R_OK):
+        print(f"Warning: {webcam.name} map could not be read at {path}; rendering without a map")
+        return None
+    return path
 
 
 def logo_for(webcam: Webcam, areas: dict[str, Area]) -> Path | None:

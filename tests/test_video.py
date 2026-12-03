@@ -105,6 +105,37 @@ class VideoTests(unittest.TestCase):
                 self.assertIn("scale=220:110:force_original_aspect_ratio=decrease", graph)
                 self.assertIn("overlay=x=main_w-overlay_w-32:y=32", graph)
 
+    def test_render_clip_pins_the_map_to_the_top_left(self) -> None:
+        map_path = Path("assets/maps/VT_Tyrolienne.png")
+        logo = Path("assets/logos/val-thorens.png")
+        cases = (
+            DownloadedMedia(Path("source.jpg"), "jpg", 2560, 1080, 1),
+            DownloadedMedia(Path("source.mp4"), "mp4", 2560, 1440, 1, 45.0),
+        )
+        for media in cases:
+            with self.subTest(media_type=media.media_type):
+                with patch("winterbeelden.video.run_ffmpeg") as run_mock:
+                    render_clip(
+                        media,
+                        Path("clip.mp4"),
+                        "ffmpeg",
+                        Overlay(logo=logo, map=map_path),
+                    )
+
+                command = run_mock.call_args.args[0]
+                map_index = command.index(str(map_path))
+                logo_index = command.index(str(logo))
+                self.assertLess(map_index, logo_index)
+                self.assertEqual(command[map_index - 1], "-i")
+                self.assertEqual(command[map_index - 2], "1")
+                self.assertEqual(command[map_index - 3], "-loop")
+                self.assertNotIn("-vf", command)
+                graph = command[command.index("-filter_complex") + 1]
+                self.assertIn("scale=-1:220:flags=lanczos", graph)
+                map_at = graph.index("overlay=x=32:y=32:format=auto")
+                logo_at = graph.index("overlay=x=main_w-overlay_w-32:y=32")
+                self.assertLess(map_at, logo_at)
+
     def test_render_video_uses_entire_short_clip(self) -> None:
         video = DownloadedMedia(Path("source.mp4"), "mp4", 1280, 720, 1, 8.5)
         with patch("winterbeelden.video.run_ffmpeg") as run_mock:

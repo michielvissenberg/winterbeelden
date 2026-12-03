@@ -11,6 +11,7 @@ from winterbeelden.constants import (
     FRAME_WIDTH,
     LOGO_BOX_HEIGHT,
     LOGO_BOX_WIDTH,
+    MAP_HEIGHT,
     OVERLAY_MARGIN,
     PAN_SECONDS,
     STILL_SECONDS,
@@ -230,6 +231,7 @@ def _forecast_chain(
     layout: ForecastLayout,
     font: Path | None,
     icon_indexes: list[int | None],
+    source: str,
 ) -> tuple[str, str]:
     filters = [
         (
@@ -248,7 +250,7 @@ def _forecast_chain(
         )
     if font is not None:
         filters.extend(_drawtext(line, font) for line in layout.lines)
-    chain = "[base]" + ",".join(filters) + "[card]"
+    chain = f"[{source}]" + ",".join(filters) + "[card]"
     current = "card"
     icon_slot = 0
     for icon_index, (_name, icon_x, icon_y) in zip(icon_indexes, layout.icons):
@@ -264,6 +266,34 @@ def _forecast_chain(
     return chain, current
 
 
+def _map_overlay(index: int, source: str, output: str) -> str:
+    inset = 2
+    shadow_x = OVERLAY_MARGIN - inset + 4
+    shadow_y = OVERLAY_MARGIN - inset + 6
+    return (
+        f"[{index}:v]scale=-1:{MAP_HEIGHT}:flags=lanczos,format=rgba,split[mapfg][mapsh];"
+        f"[mapsh]pad=iw+18:ih+18:{inset}:{inset}:color=black@0,"
+        "colorchannelmixer=rr=0:gg=0:bb=0:aa=0.9,boxblur=5:1[mapshadow];"
+        f"[{source}][mapshadow]overlay=x={shadow_x}:y={shadow_y}:format=auto[mapshade];"
+        f"[mapshade][mapfg]overlay=x={OVERLAY_MARGIN}:y={OVERLAY_MARGIN}:format=auto[{output}]"
+    )
+
+
+def _logo_overlay(index: int, source: str) -> str:
+    return (
+        f"[{index}:v]scale={LOGO_BOX_WIDTH}:{LOGO_BOX_HEIGHT}:"
+        "force_original_aspect_ratio=decrease[logo];"
+        f"[{source}][logo]overlay=x=main_w-overlay_w-{OVERLAY_MARGIN}:y={OVERLAY_MARGIN}[v]"
+    )
+
+
+def _with_terminal_label(chain: str, current: str) -> str:
+    label = f"[{current}]"
+    if not chain.endswith(label):
+        raise RuntimeError(f"overlay chain ended at {current!r}")
+    return chain[: -len(label)] + "[v]"
+
+
 def overlay_inputs_and_graph(
     video_filter: str,
     overlay: Overlay | None,
@@ -277,50 +307,55 @@ def overlay_inputs_and_graph(
             warn_missing_font()
         if font is not None or overlay.forecast.days:
             layout = forecast_layout(overlay.forecast)
-    if layout is None:
-        if overlay.logo is None:
-            return [], None
-        return ["-loop", "1", "-i", str(overlay.logo)], logo_overlay_graph(video_filter)
 
     extra: list[str] = []
     next_index = 1
+    map_index: int | None = None
+    if overlay.map is not None:
+        extra.extend(["-loop", "1", "-i", str(overlay.map)])
+        map_index = next_index
+        next_index += 1
     logo_index: int | None = None
     if overlay.logo is not None:
         extra.extend(["-loop", "1", "-i", str(overlay.logo)])
         logo_index = next_index
         next_index += 1
-    icon_indexes: list[int | None] = []
-    seen_missing: set[str] = set()
-    for icon_name, _x, _y in layout.icons:
-        path = icon_path(icon_name)
-        if not path.is_file():
-            if icon_name not in seen_missing:
-                print(f"Warning: weather icon {icon_name} is missing; that symbol was skipped")
-                seen_missing.add(icon_name)
-            icon_indexes.append(None)
-            continue
-        extra.extend(["-loop", "1", "-i", str(path)])
-        icon_indexes.append(next_index)
-        next_index += 1
 
-    if font is None and not any(index is not None for index in icon_indexes):
-        if overlay.logo is None:
-            return [], None
+    icon_indexes: list[int | None] = []
+    if layout is not None:
+        seen_missing: set[str] = set()
+        for icon_name, _icon_x, _icon_y in layout.icons:
+            path = icon_path(icon_name)
+            if not path.is_file():
+                if icon_name not in seen_missing:
+                    print(f"Warning: weather icon {icon_name} is missing; that symbol was skipped")
+                    seen_missing.add(icon_name)
+                icon_indexes.append(None)
+                continue
+            extra.extend(["-loop", "1", "-i", str(path)])
+            icon_indexes.append(next_index)
+            next_index += 1
+        if font is None and not any(index is not None for index in icon_indexes):
+            layout = None
+
+    if layout is None and map_index is None and logo_index is None:
+        return [], None
+    if layout is None and map_index is None and logo_index is not None:
         return ["-loop", "1", "-i", str(overlay.logo)], logo_overlay_graph(video_filter)
 
-    forecast_chain, current = _forecast_chain(layout, font, icon_indexes)
-    if logo_index is None:
-        label = f"[{current}]"
-        forecast_chain = forecast_chain[: forecast_chain.rfind(label)] + "[v]"
-        return extra, f"[0:v]{video_filter}[base];{forecast_chain}"
-
-    graph = (
-        f"[0:v]{video_filter}[base];{forecast_chain};"
-        f"[{logo_index}:v]scale={LOGO_BOX_WIDTH}:{LOGO_BOX_HEIGHT}:"
-        "force_original_aspect_ratio=decrease[logo];"
-        f"[{current}][logo]overlay=x=main_w-overlay_w-{OVERLAY_MARGIN}:y={OVERLAY_MARGIN}[v]"
-    )
-    return extra, graph
+    parts = [f"[0:v]{video_filter}[base]"]
+    current = "base"
+    if map_index is not None:
+        parts.append(_map_overlay(map_index, current, "mapped"))
+        current = "mapped"
+    if layout is not None:
+        forecast_chain, current = _forecast_chain(layout, font, icon_indexes, current)
+        parts.append(forecast_chain)
+    if logo_index is not None:
+        parts.append(_logo_overlay(logo_index, current))
+    else:
+        parts[-1] = _with_terminal_label(parts[-1], current)
+    return extra, ";".join(parts)
 
 
 def run_ffmpeg(command: list[str], description: str) -> None:

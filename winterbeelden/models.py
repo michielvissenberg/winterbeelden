@@ -37,6 +37,7 @@ class ForecastBar:
 class Overlay:
     logo: Path | None = None
     forecast: ForecastBar | None = None
+    map: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class Webcam:
     altitude_m: int | None = None
     latest_url: str | None = None
     image_url_key: str | None = None
+    map: Path | None = None
 
 
 @dataclass(frozen=True)
