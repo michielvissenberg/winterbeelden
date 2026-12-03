@@ -4,12 +4,11 @@ import argparse
 import shutil
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time
 from pathlib import Path
 
 from winterbeelden.config import load_config, parse_capture_time
-from winterbeelden.constants import DOWNLOAD_WORKERS
 from winterbeelden.downloader import download_first_available
 from winterbeelden.models import Area, DownloadedMedia, ForecastBar, Overlay, Webcam
 from winterbeelden.video import combine_clips, render_clip
@@ -58,42 +57,61 @@ def require_media_tools() -> tuple[str, str]:
     return ffmpeg, ffprobe
 
 
-def _download_webcams(
-    webcams: list[Webcam],
+def _download_details(webcam: Webcam, media: DownloadedMedia) -> str:
+    details = f"{media.width}x{media.height}"
+    if media.media_type == "mp4" and media.duration is not None:
+        details += f", {media.duration:.1f}s"
+    if not webcam.latest_url:
+        if "{minute}" in webcam.url_template:
+            details += f", candidate {media.attempt}/{webcam.search_minutes}"
+        else:
+            details += ", direct URL"
+    return details
+
+
+def _download_webcam(
+    webcam: Webcam,
+    index: int,
     anchor: datetime,
     work_dir: Path,
     ffprobe: str,
-) -> dict[int, tuple[Webcam, DownloadedMedia | None, str]]:
-    results: dict[int, tuple[Webcam, DownloadedMedia | None, str]] = {}
-    with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as executor:
-        future_to_index = {
-            executor.submit(
-                download_first_available,
-                webcam,
-                anchor,
-                work_dir / f"source-{index:03d}.{webcam.media_type}",
-                ffprobe,
-            ): index
-            for index, webcam in enumerate(webcams)
-        }
-        for future in as_completed(future_to_index):
-            index = future_to_index[future]
-            image, error = future.result()
-            webcam = webcams[index]
-            results[index] = (webcam, image, error)
-            if image is None:
-                print(f"SKIP {webcam.name}: {error}")
-            else:
-                details = f"{image.width}x{image.height}"
-                if image.media_type == "mp4" and image.duration is not None:
-                    details += f", {image.duration:.1f}s"
-                if not webcam.latest_url:
-                    if "{minute}" in webcam.url_template:
-                        details += f", candidate {image.attempt}/{webcam.search_minutes}"
-                    else:
-                        details += ", direct URL"
-                print(f"Downloaded {webcam.name} ({details})")
-    return results
+) -> tuple[DownloadedMedia | None, str]:
+    source_path = work_dir / f"source-{index:03d}.{webcam.media_type}"
+    return download_first_available(webcam, anchor, source_path, ffprobe)
+
+
+def _render_downloaded(
+    webcam: Webcam,
+    index: int,
+    media: DownloadedMedia,
+    areas: dict[str, Area],
+    forecasts: ForecastCache,
+    work_dir: Path,
+    ffmpeg: str,
+) -> tuple[Path, float]:
+    print(f"Downloaded {webcam.name} ({_download_details(webcam, media)})")
+    clip_path = work_dir / f"clip-{index:03d}.mp4"
+    overlay = build_overlay(webcam, areas, forecasts)
+    duration = render_clip(media, clip_path, ffmpeg, overlay)
+    media.path.unlink(missing_ok=True)
+    return clip_path, duration
+
+
+def _process_webcam(
+    webcam: Webcam,
+    index: int,
+    anchor: datetime,
+    areas: dict[str, Area],
+    forecasts: ForecastCache,
+    work_dir: Path,
+    ffmpeg: str,
+    ffprobe: str,
+) -> tuple[Path | None, float]:
+    media, error = _download_webcam(webcam, index, anchor, work_dir, ffprobe)
+    if media is None:
+        print(f"SKIP {webcam.name}: {error}")
+        return None, 0.0
+    return _render_downloaded(webcam, index, media, areas, forecasts, work_dir, ffmpeg)
 
 
 def forecast_bar_for(
@@ -142,29 +160,6 @@ def logo_for(webcam: Webcam, areas: dict[str, Area]) -> Path | None:
     return area.logo
 
 
-def _render_webcams(
-    webcams: list[Webcam],
-    areas: dict[str, Area],
-    results: dict[int, tuple[Webcam, DownloadedMedia | None, str]],
-    work_dir: Path,
-    ffmpeg: str,
-) -> tuple[list[Path], float, int]:
-    clips: list[Path] = []
-    total_seconds = 0.0
-    succeeded = 0
-    forecasts = ForecastCache()
-    for index in range(len(webcams)):
-        webcam, media, _ = results[index]
-        if media is None:
-            continue
-        clip_path = work_dir / f"clip-{index:03d}.mp4"
-        overlay = build_overlay(webcam, areas, forecasts)
-        total_seconds += render_clip(media, clip_path, ffmpeg, overlay)
-        clips.append(clip_path)
-        succeeded += 1
-    return clips, total_seconds, succeeded
-
-
 def run(args: argparse.Namespace) -> int:
     webcams, areas = load_config(args.config)
     ffmpeg, ffprobe = require_media_tools()
@@ -188,14 +183,46 @@ def run(args: argparse.Namespace) -> int:
         dir=args.output_dir,
     ) as temporary_directory:
         work_dir = Path(temporary_directory)
-        results = _download_webcams(webcams, anchor, work_dir, ffprobe)
-        clips, total_seconds, succeeded = _render_webcams(
-            webcams,
-            areas,
-            results,
-            work_dir,
-            ffmpeg,
-        )
+        clips: list[Path] = []
+        total_seconds = 0.0
+        succeeded = 0
+        forecasts = ForecastCache()
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = (
+                executor.submit(_download_webcam, webcams[0], 0, anchor, work_dir, ffprobe)
+                if webcams
+                else None
+            )
+            for index, webcam in enumerate(webcams):
+                if pending is None:
+                    raise RuntimeError(f"download for {webcam.name} was not started")
+                media, error = pending.result()
+                if index + 1 < len(webcams):
+                    pending = executor.submit(
+                        _download_webcam,
+                        webcams[index + 1],
+                        index + 1,
+                        anchor,
+                        work_dir,
+                        ffprobe,
+                    )
+                else:
+                    pending = None
+                if media is None:
+                    print(f"SKIP {webcam.name}: {error}")
+                    continue
+                clip_path, seconds = _render_downloaded(
+                    webcam,
+                    index,
+                    media,
+                    areas,
+                    forecasts,
+                    work_dir,
+                    ffmpeg,
+                )
+                clips.append(clip_path)
+                total_seconds += seconds
+                succeeded += 1
 
         if not clips:
             raise RuntimeError("no usable webcam media were found; no video was created")

@@ -3,7 +3,8 @@
 Winterbeelden builds a quiet, silent panorama video from webcam snapshots and
 downloadable webcam videos. You choose and order the cameras in `webcams.json`;
 the program downloads what is available, makes one segment per usable camera,
-and joins the segments into a dated MP4.
+and joins the segments into a dated MP4. The next camera starts downloading
+while the current clip is being encoded.
 
 ## Requirements
 

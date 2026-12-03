@@ -1,12 +1,13 @@
 import contextlib
 import io
 import tempfile
+import threading
 import unittest
 from datetime import datetime, time
 from pathlib import Path
 from unittest.mock import patch
 
-from winterbeelden.app import _download_webcams, build_overlay, main, parse_args
+from winterbeelden.app import _process_webcam, build_overlay, main, parse_args
 from winterbeelden.models import Area, DownloadedMedia, ForecastDay, Webcam
 from winterbeelden.weather import ForecastCache
 
@@ -35,12 +36,20 @@ class AppTests(unittest.TestCase):
         fixed_now = datetime(2026, 11, 27, 11, 12, 13)
         rendered_names: list[str] = []
         combined_clips: list[Path] = []
+        rendering_first = threading.Event()
+        started_skipped = threading.Event()
 
         def fake_download(webcam, _anchor, image_path, _ffprobe):
             self.assertEqual(_anchor, fixed_now.replace(hour=10, minute=0, second=0, microsecond=0))
             self.assertEqual(_ffprobe, "ffprobe")
             if webcam.name == "Skipped":
+                self.assertTrue((image_path.parent / "source-000.jpg").is_file())
+                started_skipped.set()
+                self.assertTrue(rendering_first.wait(2))
                 return None, "not available"
+            if webcam.name == "Last":
+                self.assertFalse((image_path.parent / "source-000.jpg").exists())
+            image_path.write_bytes(b"jpg")
             return DownloadedMedia(image_path, "jpg", 1920, 1080, 1, 0.0), ""
 
         def fake_render(image, _clip_path, _ffmpeg, _overlay=None):
@@ -49,6 +58,10 @@ class AppTests(unittest.TestCase):
                 image.path.name.replace("source", "clip").replace(".jpg", ".mp4"),
             )
             self.assertEqual(_ffmpeg, "ffmpeg")
+            self.assertTrue(image.path.is_file())
+            if image.path.name == "source-000.jpg":
+                rendering_first.set()
+                self.assertTrue(started_skipped.wait(2))
             rendered_names.append(image.path.name)
             return 10
 
@@ -110,16 +123,23 @@ class AppTests(unittest.TestCase):
             latest_url="https://example.test/archive?date={year}-{month}-{day}",
             image_url_key="src",
         )
-        media = DownloadedMedia(Path("source-000.jpg"), "jpg", 800, 600, 1)
         with tempfile.TemporaryDirectory() as temporary_directory:
+            work_dir = Path(temporary_directory)
+            media = DownloadedMedia(work_dir / "source-000.jpg", "jpg", 800, 600, 1)
+            media.path.write_bytes(b"jpg")
             with (
                 patch("winterbeelden.app.download_first_available", return_value=(media, "")),
+                patch("winterbeelden.app.render_clip", return_value=1.0),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
             ):
-                _download_webcams(
-                    [webcam],
+                _process_webcam(
+                    webcam,
+                    0,
                     datetime(2026, 12, 3, 10, 0),
-                    Path(temporary_directory),
+                    {},
+                    ForecastCache(),
+                    work_dir,
+                    "ffmpeg",
                     "ffprobe",
                 )
 
@@ -127,23 +147,32 @@ class AppTests(unittest.TestCase):
         self.assertIn("Downloaded Archive (800x600)", text)
         self.assertNotIn("candidate", text)
         self.assertNotIn("direct URL", text)
+        self.assertFalse(media.path.exists())
 
     def test_minute_search_still_reports_the_candidate_counter(self) -> None:
         webcam = Webcam("Slope", "https://example.test/{minute}.jpg", search_minutes=15)
-        media = DownloadedMedia(Path("source-000.jpg"), "jpg", 800, 600, 3)
         with tempfile.TemporaryDirectory() as temporary_directory:
+            work_dir = Path(temporary_directory)
+            media = DownloadedMedia(work_dir / "source-000.jpg", "jpg", 800, 600, 3)
+            media.path.write_bytes(b"jpg")
             with (
                 patch("winterbeelden.app.download_first_available", return_value=(media, "")),
+                patch("winterbeelden.app.render_clip", return_value=1.0),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
             ):
-                _download_webcams(
-                    [webcam],
+                _process_webcam(
+                    webcam,
+                    0,
                     datetime(2026, 12, 3, 10, 0),
-                    Path(temporary_directory),
+                    {},
+                    ForecastCache(),
+                    work_dir,
+                    "ffmpeg",
                     "ffprobe",
                 )
 
         self.assertIn("candidate 3/15", stdout.getvalue())
+        self.assertFalse(media.path.exists())
 
     def test_null_altitude_does_not_request_a_forecast(self) -> None:
         webcam = Webcam(
