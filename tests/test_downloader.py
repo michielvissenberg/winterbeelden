@@ -416,6 +416,84 @@ class DownloaderTests(unittest.TestCase):
                 self.assertEqual(error, "no usable jpg was returned")
                 self.assertEqual(mocked_urlopen.call_count, 1)
 
+    def test_archive_image_fetch_error_uses_the_previous_timestamp(self) -> None:
+        payload = [
+            {"src": "https://cdn.example.test/older.jpg"},
+            {"src": "https://cdn.example.test/newest.jpg"},
+        ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "image.jpg"
+            with (
+                patch(
+                    "winterbeelden.downloader.urlopen",
+                    side_effect=[
+                        io.BytesIO(json.dumps(payload).encode()),
+                        URLError("Backend fetch failed"),
+                        io.BytesIO(b"image"),
+                    ],
+                ) as mocked_urlopen,
+                patch(
+                    "winterbeelden.downloader.probe_media",
+                    return_value=(1280, 720, None),
+                ),
+            ):
+                media, error = download_first_available(
+                    self._archive_camera(),
+                    datetime(2026, 12, 3, 16, 40),
+                    image_path,
+                    "ffprobe",
+                )
+            downloaded = image_path.read_bytes()
+
+        self.assertEqual(error, "")
+        self.assertEqual(downloaded, b"image")
+        self.assertEqual(media, DownloadedMedia(image_path, "jpg", 1280, 720, 1))
+        self.assertEqual(
+            [call.args[0].full_url for call in mocked_urlopen.call_args_list],
+            [
+                "https://example.test/archive?date=2026-12-03",
+                "https://cdn.example.test/newest.jpg",
+                "https://cdn.example.test/older.jpg",
+            ],
+        )
+
+    def test_archive_image_fetch_error_stops_after_one_earlier_timestamp(self) -> None:
+        payload = [
+            {"src": "https://cdn.example.test/oldest.jpg"},
+            {"src": "https://cdn.example.test/older.jpg"},
+            {"src": "https://cdn.example.test/newest.jpg"},
+        ]
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            image_path = Path(temporary_directory) / "image.jpg"
+            with patch(
+                "winterbeelden.downloader.urlopen",
+                side_effect=[
+                    io.BytesIO(json.dumps(payload).encode()),
+                    URLError("newest failed"),
+                    URLError("older failed"),
+                ],
+            ) as mocked_urlopen:
+                media, error = download_first_available(
+                    self._archive_camera(),
+                    datetime(2026, 12, 3, 16, 40),
+                    image_path,
+                    "ffprobe",
+                )
+            self.assertFalse(image_path.exists())
+
+        self.assertIsNone(media)
+        self.assertIn("URLError", error)
+        self.assertEqual(
+            [call.args[0].full_url for call in mocked_urlopen.call_args_list],
+            [
+                "https://example.test/archive?date=2026-12-03",
+                "https://cdn.example.test/newest.jpg",
+                "https://cdn.example.test/older.jpg",
+            ],
+        )
+
     def test_unreadable_archive_image_skips_without_another_attempt(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             image_path = Path(temporary_directory) / "image.jpg"

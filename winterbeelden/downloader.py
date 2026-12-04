@@ -115,6 +115,12 @@ def _media_from_file(
     )
 
 
+def _archive_image_url(entry: object, image_url_key: str) -> str | None:
+    if not isinstance(entry, dict):
+        return None
+    return _absolute_http_url(entry.get(image_url_key))
+
+
 def _absolute_http_url(value: object) -> str | None:
     if not isinstance(value, str):
         return None
@@ -159,20 +165,26 @@ def _download_latest(
         if not entries:
             continue
 
-        newest = entries[-1]
-        image_url = (
-            _absolute_http_url(newest.get(webcam.image_url_key))
-            if isinstance(newest, dict)
+        newest_url = _archive_image_url(entries[-1], webcam.image_url_key)
+        if newest_url is None:
+            return None, _unusable(webcam)
+        earlier_url = (
+            _archive_image_url(entries[-2], webcam.image_url_key)
+            if len(entries) > 1
             else None
         )
-        if image_url is None:
-            return None, _unusable(webcam)
-        try:
-            _download_url(image_url, source_path)
-        except (URLError, OSError) as exc:
-            source_path.unlink(missing_ok=True)
-            return None, _download_error(exc)
-        return _media_from_file(webcam, source_path, ffprobe, attempt=1)
+        fetch_error = _unusable(webcam)
+        for image_url in (newest_url, earlier_url):
+            if image_url is None:
+                break
+            try:
+                _download_url(image_url, source_path)
+            except (URLError, OSError) as exc:
+                source_path.unlink(missing_ok=True)
+                fetch_error = _download_error(exc)
+                continue
+            return _media_from_file(webcam, source_path, ffprobe, attempt=1)
+        return None, fetch_error
 
     return None, _unusable(webcam)
 
